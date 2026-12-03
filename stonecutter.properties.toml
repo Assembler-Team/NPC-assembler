@@ -2,16 +2,16 @@
 mod.id = "npc_assembler"
 mod.name = "NPC Assembler"
 mod.group = "net.to0pa"
-mod.version = "0.0.1"
+mod.version = "0.0.2"
 mod.description = "Build talking NPCs with a block-programming editor."
 mod.license = "Read attached LICENSE.md"
 
-publish.status = "stable"
+publish.status = "beta"
 publish.dry_run = false
 publish.modrinth = true
-publish.modrinth_id = "AAAAAAAA"
+publish.modrinth_id = "MNVy4kxV"
 publish.curseforge = true
-publish.curseforge_id = "000000"
+publish.curseforge_id = "1844300"
 publish.github = true
 publish.maven = true
 publish.maven_url = "https://maven.macuguita.com/snapshots"
