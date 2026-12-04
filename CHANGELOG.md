@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.0.3
+- Chat won't show up when in a dialog
+
 ## 0.0.2
 - Fix mixins for the forgelikes
 

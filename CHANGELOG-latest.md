@@ -1,1 +1,1 @@
-- Fix mixins for the forgelikes
+- Chat won't show up when in a dialog
