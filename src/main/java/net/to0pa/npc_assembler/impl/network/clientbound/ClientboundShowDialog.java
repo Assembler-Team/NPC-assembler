@@ -26,7 +26,8 @@ public record ClientboundShowDialog(int sequence, int entityId, NpcInfo info, Li
             ByteBufCodecs.BOOL, ClientboundShowDialog::more,
             ClientboundShowDialog::new);
     // the client-side handler is registered from client-only code (ClientPacketHandler.init), not here
-    public static final CustomPacketPayload.Type<ClientboundShowDialog> TYPE = PacketRegistry.registerClientbound(ClientboundShowDialog.class, new CustomPacketPayload.Type<>(NpcAssembler.id("show_dialog")), STREAM_CODEC);
+    public static final CustomPacketPayload.Type<ClientboundShowDialog> TYPE = PacketRegistry.registerLargeClientbound(ClientboundShowDialog.class, new CustomPacketPayload.Type<>(NpcAssembler.id("show_dialog")), STREAM_CODEC,
+            PacketCodecs.MAX_LARGE_PACKET_SIZE);
 
     @Override
     public CustomPacketPayload.Type<ClientboundShowDialog> type() {

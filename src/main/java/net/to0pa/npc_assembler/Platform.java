@@ -15,12 +15,14 @@ import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.item.CreativeModeTab;
 import net.to0pa.npc_assembler.api.NpcAssemblerRegistries;
 import net.to0pa.npc_assembler.impl.attachment.Attachment;
+import net.to0pa.npc_assembler.impl.network.LargePayloads;
 import net.to0pa.npc_assembler.impl.network.NpcPacket;
 import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 //? if fabric {
@@ -83,6 +85,32 @@ public interface Platform {
     <T extends NpcPacket> void registerClientboundPacket(Class<T> packetClass,
                                                          CustomPacketPayload.Type<T> type,
                                                          StreamCodec<? super RegistryFriendlyByteBuf, T> codec);
+
+    /**
+     * Like {@link #registerServerboundPacket}, for a packet that is split when it exceeds the vanilla payload limit.
+     * The default splits with {@link LargePayloads}; a loader with a native splitter (Fabric API's
+     * {@code registerLarge}) overrides this and passes the supplier on.
+     */
+    default <T extends NpcPacket> void registerLargeServerboundPacket(Class<T> packetClass,
+                                                                      CustomPacketPayload.Type<T> type,
+                                                                      StreamCodec<? super RegistryFriendlyByteBuf, T> codec,
+                                                                      IntSupplier maxPacketSizeSupplier,
+                                                                      BiConsumer<T, ServerPlayer> handler) {
+        LargePayloads.registerServerbound(type, maxPacketSizeSupplier);
+        registerServerboundPacket(packetClass, type, codec, handler);
+    }
+
+    /**
+     * Like {@link #registerClientboundPacket}, for a packet that is split when it exceeds the vanilla payload limit.
+     * See {@link #registerLargeServerboundPacket}.
+     */
+    default <T extends NpcPacket> void registerLargeClientboundPacket(Class<T> packetClass,
+                                                                      CustomPacketPayload.Type<T> type,
+                                                                      StreamCodec<? super RegistryFriendlyByteBuf, T> codec,
+                                                                      IntSupplier maxPacketSizeSupplier) {
+        LargePayloads.registerClientbound(type, maxPacketSizeSupplier);
+        registerClientboundPacket(packetClass, type, codec);
+    }
 
     void sendToPlayer(ServerPlayer player, NpcPacket packet);
 

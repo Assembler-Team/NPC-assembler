@@ -13,7 +13,8 @@ import org.jetbrains.annotations.ApiStatus;
 @ApiStatus.Internal
 public final class PacketCodecs {
     // NBT accounter limit for packet payloads: 2 bytes per string char, so allow 2x the payload cap plus slack.
-    public static final long MAX_NBT_BYTES = 2L * LargePayloads.MAX_TOTAL + (1 << 16);
+    public static final int MAX_LARGE_PACKET_SIZE = 8 << 20;
+    public static final long MAX_NBT_BYTES = 2L * MAX_LARGE_PACKET_SIZE + (1 << 16);
 
     private PacketCodecs() {}
 

@@ -21,7 +21,8 @@ public record ClientboundSyncThemes(List<Themes.ThemeEntry> themes) implements N
             PacketCodecs.fromCodecWithRegistries(Themes.ThemeEntry.CODEC).apply(ByteBufCodecs.list())
                     .map(ClientboundSyncThemes::new, ClientboundSyncThemes::themes);
     // the client-side handler is registered from client-only code (ClientPacketHandler.init), not here
-    public static final CustomPacketPayload.Type<ClientboundSyncThemes> TYPE = PacketRegistry.registerClientbound(ClientboundSyncThemes.class, new CustomPacketPayload.Type<>(NpcAssembler.id("sync_themes")), STREAM_CODEC);
+    public static final CustomPacketPayload.Type<ClientboundSyncThemes> TYPE = PacketRegistry.registerLargeClientbound(ClientboundSyncThemes.class, new CustomPacketPayload.Type<>(NpcAssembler.id("sync_themes")), STREAM_CODEC,
+            PacketCodecs.MAX_LARGE_PACKET_SIZE);
 
     @Override
     public CustomPacketPayload.Type<ClientboundSyncThemes> type() {

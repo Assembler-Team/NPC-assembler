@@ -25,7 +25,8 @@ public record ClientboundOpenEditor(int entityId, NpcProgram program, List<NpcTe
             ByteBufCodecs.STRING_UTF8.apply(ByteBufCodecs.list()), ClientboundOpenEditor::unknownOnServer,
             ClientboundOpenEditor::new);
     // the client-side handler is registered from client-only code (ClientPacketHandler.init), not here
-    public static final CustomPacketPayload.Type<ClientboundOpenEditor> TYPE = PacketRegistry.registerClientbound(ClientboundOpenEditor.class, new CustomPacketPayload.Type<>(NpcAssembler.id("open_editor")), STREAM_CODEC);
+    public static final CustomPacketPayload.Type<ClientboundOpenEditor> TYPE = PacketRegistry.registerLargeClientbound(ClientboundOpenEditor.class, new CustomPacketPayload.Type<>(NpcAssembler.id("open_editor")), STREAM_CODEC,
+            PacketCodecs.MAX_LARGE_PACKET_SIZE);
 
     @Override
     public CustomPacketPayload.Type<ClientboundOpenEditor> type() {

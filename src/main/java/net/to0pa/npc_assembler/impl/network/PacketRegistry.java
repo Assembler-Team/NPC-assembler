@@ -3,16 +3,16 @@ package net.to0pa.npc_assembler.impl.network;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.to0pa.npc_assembler.Platform;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 // Registers packets with the loader. Handlers always run on the main thread.
@@ -59,6 +59,58 @@ public final class PacketRegistry {
         return type;
     }
 
+    // Like registerServerbound, for packets that may exceed the vanilla payload limit, up to maxPacketSize bytes.
+    // Mirrors Fabric API's PayloadTypeRegistry#registerLarge.
+    public static <T extends NpcPacket> CustomPacketPayload.Type<T> registerLargeServerbound(Class<T> packetClass,
+                                                                                        CustomPacketPayload.Type<T> type,
+                                                                                        StreamCodec<? super RegistryFriendlyByteBuf, T> codec,
+                                                                                        int maxPacketSize,
+                                                                                        BiConsumer<T, ServerPlayer> handler) {
+        requireValidSize(maxPacketSize);
+        return registerLargeServerbound(packetClass, type, codec, () -> maxPacketSize, handler);
+    }
+
+    // The supplier is called once, right before the first packet of this type that needs the limit.
+    public static <T extends NpcPacket> CustomPacketPayload.Type<T> registerLargeServerbound(Class<T> packetClass,
+                                                                                        CustomPacketPayload.Type<T> type,
+                                                                                        StreamCodec<? super RegistryFriendlyByteBuf, T> codec,
+                                                                                        IntSupplier maxPacketSizeSupplier,
+                                                                                        BiConsumer<T, ServerPlayer> handler) {
+        Objects.requireNonNull(maxPacketSizeSupplier, "maxPacketSizeSupplier");
+
+        CODECS.put(type, codec);
+        SERVER_HANDLERS.put(type, handler);
+        Platform.INSTANCE.registerLargeServerboundPacket(packetClass, type, codec, maxPacketSizeSupplier, handler);
+        return type;
+    }
+
+    // Like registerClientbound, for packets that may exceed the vanilla payload limit, up to maxPacketSize bytes.
+    public static <T extends NpcPacket> CustomPacketPayload.Type<T> registerLargeClientbound(Class<T> packetClass,
+                                                                                        CustomPacketPayload.Type<T> type,
+                                                                                        StreamCodec<? super RegistryFriendlyByteBuf, T> codec,
+                                                                                        int maxPacketSize) {
+        requireValidSize(maxPacketSize);
+        return registerLargeClientbound(packetClass, type, codec, () -> maxPacketSize);
+    }
+
+    // The supplier is called once, right before the first packet of this type that needs the limit.
+    public static <T extends NpcPacket> CustomPacketPayload.Type<T> registerLargeClientbound(Class<T> packetClass,
+                                                                                        CustomPacketPayload.Type<T> type,
+                                                                                        StreamCodec<? super RegistryFriendlyByteBuf, T> codec,
+                                                                                        IntSupplier maxPacketSizeSupplier) {
+        Objects.requireNonNull(maxPacketSizeSupplier, "maxPacketSizeSupplier");
+
+        CODECS.put(type, codec);
+        Platform.INSTANCE.registerLargeClientboundPacket(packetClass, type, codec, maxPacketSizeSupplier);
+        return type;
+    }
+
+    private static void requireValidSize(int maxPacketSize) {
+        if (maxPacketSize < 0) {
+            throw new IllegalArgumentException("maxPacketSize must not be negative: " + maxPacketSize);
+        }
+    }
+
     // Registers the client-side handler. Client-only code only, so no client class is linked on a server.
     public static <T extends NpcPacket> void setClientboundHandler(CustomPacketPayload.Type<T> type, Consumer<T> clientHandler) {
         CLIENT_HANDLERS.put(type, clientHandler);
@@ -68,11 +120,6 @@ public final class PacketRegistry {
     @SuppressWarnings("unchecked")
     public static <T extends NpcPacket> StreamCodec<? super RegistryFriendlyByteBuf, T> codecForType(CustomPacketPayload.Type<?> type) {
         return (StreamCodec<? super RegistryFriendlyByteBuf, T>) CODECS.get(type);
-    }
-
-    // The packet type registered under id (used to reassemble split packets).
-    public static Optional<CustomPacketPayload.Type<?>> typeForId(ResourceLocation id) {
-        return CODECS.keySet().stream().filter(type -> type.id().equals(id)).findFirst();
     }
 
     @SuppressWarnings("unchecked")

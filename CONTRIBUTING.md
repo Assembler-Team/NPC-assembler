@@ -74,7 +74,7 @@ Common code must never call loader-specific APIs directly. Instead:
 ### Packets
 
 - Packets are records in `impl/network/clientbound/` / `impl/network/serverbound/` implementing `NpcPacket`, each with a static `TYPE` + `STREAM_CODEC` that self-registers via `PacketRegistry.registerClientbound/registerServerbound` at class-load; `Packets.init()` just class-loads them all. Send with `PacketDistributor.sendToServer(...)` / `sendToPlayer(...)`.
-- Large packets: `PacketDistributor` routes through `impl/network/LargePayloads`. Any packet whose encoded form exceeds 32000 bytes is split into 30000-byte `ClientboundLargePart`/`ServerboundLargePart` chunks (vanilla's play-payload cap is 32767 and disconnects the player) and reassembled on the other side; reassembled payloads are capped at 8 MB. NBT-carrying packet codecs use `impl/network/PacketCodecs.fromCodecWithRegistries`.
+- Large packets: a packet that may exceed vanilla's payload limit (32767 bytes serverbound, which disconnects the player) registers with `PacketRegistry.registerLargeClientbound/registerLargeServerbound`, giving its max size, mirroring Fabric API's `registerLarge`. Other packets are never split. These go through `Platform.registerLarge*Packet`, whose default splits with `impl/network/LargePayloads` (over 32000 bytes, into 30000-byte `ClientboundLargePart`/`ServerboundLargePart` chunks); a loader with a native splitter overrides it. Our splitter only accepts serverbound parts from players who can edit NPCs. NBT-carrying packet codecs use `impl/network/PacketCodecs.fromCodecWithRegistries`.
 - Clientbound handlers are passed as `Supplier<Consumer<T>>` and only resolved on the client (see the classloading rule below).
 
 ### Registries and attachments

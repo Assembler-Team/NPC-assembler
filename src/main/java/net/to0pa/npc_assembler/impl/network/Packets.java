@@ -44,7 +44,7 @@ public final class Packets {
         List<CustomPacketPayload.Type<?>> types = List.of(ClientboundOpenEditor.TYPE, ClientboundShowDialog.TYPE,
                 ClientboundCloseDialog.TYPE, ClientboundSpawnParticles.TYPE, ClientboundItemPopup.TYPE,
                 ClientboundLargePart.TYPE, ClientboundNpcLook.TYPE, ClientboundSyncSoundPacks.TYPE, ClientboundSyncThemes.TYPE,
-                ServerboundProgramPart.TYPE, ServerboundRemoveNpc.TYPE, ServerboundChooseAnswer.TYPE,
+                ServerboundProgram.TYPE, ServerboundRemoveNpc.TYPE, ServerboundChooseAnswer.TYPE,
                 ServerboundExitDialog.TYPE, ServerboundLargePart.TYPE, ServerboundSetWandMode.TYPE);
         NpcAssembler.LOGGER.debug("Registered {} packets", types.size());
     }

@@ -229,7 +229,6 @@ public final class DialogManager {
     }
 
     public static void onLogout(ServerPlayer player) {
-        ServerPacketHandler.forget(player);
         LargePayloads.forget(player);
         endSilently(player); // also walks the NPC back when its Walk to block asked for it
         COOLDOWNS.remove(player.getUUID());
@@ -240,7 +239,6 @@ public final class DialogManager {
         NpcWalks.clear();
         SESSIONS.clear();
         TALKING.clear();
-        ServerPacketHandler.clearUploads();
         LargePayloads.clearServerParts();
         COOLDOWNS.clear();
         CHAT_COOLDOWNS.clear();

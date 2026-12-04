@@ -41,7 +41,8 @@ public record ClientboundItemPopup(Kind kind, ItemSpec item) implements NpcPacke
             PacketCodecs.fromCodecWithRegistries(ItemSpec.CODEC), ClientboundItemPopup::item,
             ClientboundItemPopup::new);
     // the client-side handler is registered from client-only code (ClientPacketHandler.init), not here
-    public static final CustomPacketPayload.Type<ClientboundItemPopup> TYPE = PacketRegistry.registerClientbound(ClientboundItemPopup.class, new CustomPacketPayload.Type<>(NpcAssembler.id("item_popup")), STREAM_CODEC);
+    public static final CustomPacketPayload.Type<ClientboundItemPopup> TYPE = PacketRegistry.registerLargeClientbound(ClientboundItemPopup.class, new CustomPacketPayload.Type<>(NpcAssembler.id("item_popup")), STREAM_CODEC,
+            PacketCodecs.MAX_LARGE_PACKET_SIZE);
 
     public static void send(ServerPlayer player, Kind kind, ItemSpec item) {
         PacketDistributor.sendToPlayer(player, new ClientboundItemPopup(kind, item));

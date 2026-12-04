@@ -21,7 +21,8 @@ public record ClientboundSyncSoundPacks(List<SoundPacks.SoundPack> soundPacks) i
             PacketCodecs.fromCodecWithRegistries(SoundPacks.SoundPack.CODEC).apply(ByteBufCodecs.list())
                     .map(ClientboundSyncSoundPacks::new, ClientboundSyncSoundPacks::soundPacks);
     // the client-side handler is registered from client-only code, not here
-    public static final CustomPacketPayload.Type<ClientboundSyncSoundPacks> TYPE = PacketRegistry.registerClientbound(ClientboundSyncSoundPacks.class, new CustomPacketPayload.Type<>(NpcAssembler.id("sync_sound_packs")), STREAM_CODEC);
+    public static final CustomPacketPayload.Type<ClientboundSyncSoundPacks> TYPE = PacketRegistry.registerLargeClientbound(ClientboundSyncSoundPacks.class, new CustomPacketPayload.Type<>(NpcAssembler.id("sync_sound_packs")), STREAM_CODEC,
+            PacketCodecs.MAX_LARGE_PACKET_SIZE);
 
     @Override
     public CustomPacketPayload.Type<ClientboundSyncSoundPacks> type() {
