@@ -1,1 +1,1 @@
-- Chat won't show up when in a dialog
+- Add more limits to serverbound large payloads

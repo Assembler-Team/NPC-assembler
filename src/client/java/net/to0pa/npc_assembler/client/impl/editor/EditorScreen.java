@@ -683,7 +683,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
 
     private void drawBottomBar(GuiGraphics graphics, Theme theme) {
         GuiUtil.sliced(graphics, EditorSkin.BOTTOM_BAR, 0, height - STATUS_H, width, STATUS_H);
-        boolean recent = status != null && System.currentTimeMillis() - statusTime < 5000;
+        boolean recent = status != null && Util.getMillis() - statusTime < 5000;
         Component left = recent ? status : KeyIcons.translate("npc_assembler.editor.help");
         graphics.drawString(font, left, 6, height - STATUS_H + 4, recent && statusWarning ? theme.colorWarning : theme.editorStatusText, false);
         int missing = countMissingTargets();
@@ -1492,6 +1492,6 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     private void setStatus(Component text, boolean warning) {
         status = text;
         statusWarning = warning;
-        statusTime = System.currentTimeMillis();
+        statusTime = Util.getMillis();
     }
 }

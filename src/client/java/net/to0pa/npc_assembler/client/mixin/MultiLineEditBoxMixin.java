@@ -10,9 +10,10 @@ import net.minecraft.client.gui.components.MultiLineEditBox;
 import net.to0pa.npc_assembler.impl.theme.Theme;
 import org.jetbrains.annotations.ApiStatus;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 
-// The editor's multi-line text boxes draw in the theme's fieldText color, without a shadow in editor windows.
+// Multi-line text boxes draw their text in the theme's fieldText color.
 @ApiStatus.Internal
 @MixinEnvironment(type = MixinEnvironment.Env.CLIENT)
 @Mixin(MultiLineEditBox.class)
@@ -20,7 +21,7 @@ public abstract class MultiLineEditBoxMixin {
     @Definition(id = "guiGraphics", local = @Local(type = GuiGraphics.class, argsOnly = true))
     @Definition(id = "drawString", method = "Lnet/minecraft/client/gui/GuiGraphics;drawString(Lnet/minecraft/client/gui/Font;Ljava/lang/String;III)I")
     @Expression("guiGraphics.drawString(?, ?, ?, ?, @(-2039584))")
-    @ModifyExpressionValue(method = "renderContents", require = 0, at = @At("MIXINEXTRAS:EXPRESSION"))
+    @ModifyExpressionValue(method = "renderContents", at = @At("MIXINEXTRAS:EXPRESSION"))
     private int npc_assembler$textStyle(int original) {
         return Theme.get().fieldText;
     }

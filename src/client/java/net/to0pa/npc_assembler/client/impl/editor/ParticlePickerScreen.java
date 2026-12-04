@@ -1,6 +1,7 @@
 package net.to0pa.npc_assembler.client.impl.editor;
 
 import net.minecraft.ChatFormatting;
+import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
@@ -57,7 +58,7 @@ public final class ParticlePickerScreen extends PickerScreen<ResourceLocation> {
         TextureAtlasSprite sprite = null;
         if (set != null) {
             try {
-                int frame = (int) (System.currentTimeMillis() / 150 % 8);
+                int frame = (int) (Util.getMillis() / 150 % 8);
                 sprite = set.get(frame, 7);
             } catch (RuntimeException e) {
                 sprite = null; // empty sprite set

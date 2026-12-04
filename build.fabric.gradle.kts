@@ -104,6 +104,7 @@ dependencies {
         "fabric-data-attachment-api-v1"
     )
 
+    modLocalRuntime("net.fabricmc.fabric-api:fabric-api:${sc.properties["deps.fabric_api"] as String}")
     compileOnly("org.jspecify:jspecify:1.0.0")
 }
 

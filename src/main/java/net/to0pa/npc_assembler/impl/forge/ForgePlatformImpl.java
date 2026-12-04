@@ -2,6 +2,7 @@ package net.to0pa.npc_assembler.impl.forge;
 
 //? if forge {
 /*import io.netty.buffer.Unpooled;
+import net.minecraftforge.fml.loading.FMLEnvironment;
 import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 
@@ -64,6 +65,11 @@ public class ForgePlatformImpl implements Platform {
 
     private final IEventBus modBus;
     private final Map<ResourceKey<?>, DeferredRegister<?>> registers = new HashMap<>();
+
+    @Override
+    public boolean isDevelopmentEnvironment() {
+        return !FMLEnvironment.production;
+    }
 
     @Override
     @SuppressWarnings("unchecked")

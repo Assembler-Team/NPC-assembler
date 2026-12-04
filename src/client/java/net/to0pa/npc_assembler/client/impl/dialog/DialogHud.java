@@ -189,7 +189,7 @@ public final class DialogHud {
         // NPC with depth testing on, on a cleared depth buffer so earlier HUD elements can't hide it.
         graphics.flush();
         boolean depthTestWasOn = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
-        RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
+        GuiUtil.clearDepth();
         RenderSystem.enableDepthTest();
         //? if >=1.21 {
         // the NPC looks a bit to the right, towards the text

@@ -25,6 +25,7 @@ import net.to0pa.npc_assembler.impl.network.PacketRegistry;
 //? if <1.21 {
 /*import net.minecraft.network.FriendlyByteBuf;
 *///?}
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -51,6 +52,11 @@ import net.to0pa.npc_assembler.impl.attachment.Attachment;
 
 @ApiStatus.Internal
 public class FabricPlatformImpl implements Platform {
+    @Override
+    public boolean isDevelopmentEnvironment() {
+        return FabricLoader.getInstance().isDevelopmentEnvironment();
+    }
+
     @Override
     public <R, T extends R> Supplier<T> register(Registry<R> registry, String name, Supplier<T> factory) {
         T value = Registry.register(registry, NpcAssembler.id(name), factory.get());

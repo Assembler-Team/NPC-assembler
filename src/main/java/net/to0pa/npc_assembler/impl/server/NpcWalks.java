@@ -42,7 +42,6 @@ public final class NpcWalks {
         Vec3 velocity = Vec3.ZERO;
         int farTicks;
         int stuck;
-        boolean done;
 
         Walk(Entity npc, BlockPos target, UUID follower, boolean restoreNoAi, double speed) {
             this.speed = speed;
@@ -61,9 +60,6 @@ public final class NpcWalks {
     public static void start(Entity npc, BlockPos target, ServerPlayer follower, double speed) {
         Walk old = WALKS.remove(npc.getUUID());
         boolean noAi = old != null ? old.restoreNoAi : npc instanceof Mob mob && mob.isNoAi();
-        if (old != null) {
-            old.done = true;
-        }
         Walk walk = new Walk(npc, target, follower == null ? null : follower.getUUID(), noAi, speed);
         walk.trail.push(npc.position());
         walk.lastPos = npc.position();
@@ -252,7 +248,6 @@ public final class NpcWalks {
     }
 
     private static void stop(Walk walk) {
-        walk.done = true;
         if (walk.npc instanceof Mob mob && !mob.isRemoved()) {
             mob.getNavigation().stop();
             if (mob.getBrain().checkMemory(MemoryModuleType.WALK_TARGET, MemoryStatus.REGISTERED)) {

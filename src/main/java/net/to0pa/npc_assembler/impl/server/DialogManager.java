@@ -14,6 +14,7 @@ import net.to0pa.npc_assembler.impl.backport.mannequin.Mannequin;
 import net.to0pa.npc_assembler.impl.block.Equipment;
 import net.to0pa.npc_assembler.impl.block.Unknown;
 import net.to0pa.npc_assembler.impl.item.NpcWandItem;
+import net.to0pa.npc_assembler.impl.network.LargePayloads;
 import net.to0pa.npc_assembler.impl.network.PacketDistributor;
 import net.to0pa.npc_assembler.impl.network.clientbound.ClientboundOpenEditor;
 import net.to0pa.npc_assembler.impl.network.clientbound.ClientboundSyncSoundPacks;
@@ -229,6 +230,7 @@ public final class DialogManager {
 
     public static void onLogout(ServerPlayer player) {
         ServerPacketHandler.forget(player);
+        LargePayloads.forget(player);
         endSilently(player); // also walks the NPC back when its Walk to block asked for it
         COOLDOWNS.remove(player.getUUID());
         CHAT_COOLDOWNS.remove(player.getUUID());
@@ -239,6 +241,7 @@ public final class DialogManager {
         SESSIONS.clear();
         TALKING.clear();
         ServerPacketHandler.clearUploads();
+        LargePayloads.clearServerParts();
         COOLDOWNS.clear();
         CHAT_COOLDOWNS.clear();
     }

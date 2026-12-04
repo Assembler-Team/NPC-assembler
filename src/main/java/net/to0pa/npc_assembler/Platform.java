@@ -50,6 +50,11 @@ public interface Platform {
     /*Platform INSTANCE = new NeoForgePlatformImpl();
      *///?}
 
+    /**
+     * Whether the game runs from a development workspace rather than an installed one.
+     */
+    boolean isDevelopmentEnvironment();
+
     <R, T extends R> Supplier<T> register(Registry<R> registry, String name, Supplier<T> factory);
 
     /**

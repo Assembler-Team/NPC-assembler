@@ -2,6 +2,7 @@ package net.to0pa.npc_assembler.impl.neoforge;
 
 //? if neoforge {
 /*import io.netty.buffer.Unpooled;
+import net.neoforged.fml.loading.FMLEnvironment;
 import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 import net.minecraft.core.Registry;
@@ -118,6 +119,11 @@ public class NeoForgePlatformImpl implements Platform {
 
     private static IEventBus modBus() {
         return ModLoadingContext.get().getActiveContainer().getEventBus();
+    }
+
+    @Override
+    public boolean isDevelopmentEnvironment() {
+        return !FMLEnvironment.production;
     }
 
     @Override

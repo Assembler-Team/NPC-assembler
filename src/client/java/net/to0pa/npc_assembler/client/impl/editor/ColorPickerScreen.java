@@ -1,7 +1,6 @@
 package net.to0pa.npc_assembler.client.impl.editor;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -12,7 +11,6 @@ import net.to0pa.npc_assembler.client.api.EditorSkinScreen;
 import net.to0pa.npc_assembler.client.impl.GuiUtil;
 import net.to0pa.npc_assembler.impl.theme.Theme;
 import org.jetbrains.annotations.ApiStatus;
-import org.lwjgl.opengl.GL11;
 
 import java.util.List;
 import java.util.Locale;
@@ -174,7 +172,7 @@ public final class ColorPickerScreen extends Screen implements EditorSkinScreen 
         parent.render(graphics, -1000, -1000, partialTick);
         graphics.flush();
         // the window behind may itself be a popup drawn in front of the editor: start a fresh depth range over it
-        RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
+        GuiUtil.clearDepth();
         Theme theme = Theme.get();
         graphics.pose().pushPose();
         graphics.pose().translate(0, 0, 300);

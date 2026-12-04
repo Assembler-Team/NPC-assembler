@@ -11,6 +11,7 @@ import net.to0pa.npc_assembler.impl.theme.Themes;
 import org.jetbrains.annotations.ApiStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.spongepowered.asm.mixin.MixinEnvironment;
 
 //? if <1.21.9 {
 import net.to0pa.npc_assembler.impl.backport.mannequin.Mannequins;
@@ -39,6 +40,10 @@ public final class NpcAssembler {
         Platform.INSTANCE.registerServerDataReloadListener(NpcTemplates.class, NpcTemplates::reload);
         Platform.INSTANCE.registerServerDataReloadListener(SoundPacks.class, SoundPacks::reload);
         Platform.INSTANCE.registerServerDataReloadListener(Themes.class, Themes::reload);
+        if (Platform.INSTANCE.isDevelopmentEnvironment()) {
+            MixinEnvironment.getCurrentEnvironment().audit();
+        }
+
         LOGGER.info("{} loaded", MOD_NAME);
     }
 

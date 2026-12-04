@@ -1,6 +1,7 @@
 package net.to0pa.npc_assembler.client.impl;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
@@ -14,6 +15,11 @@ public final class GuiUtil {
 
     // Depth the shadows are drawn at. Anything drawn in front of it hides them.
     private static float shadowFloor = -99.5F;
+
+    // Forgets the depth of everything drawn so far, so what comes next can't be hidden behind it.
+    public static void clearDepth() {
+        RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
+    }
 
     public static void setShadowFloorHere(GuiGraphics graphics, float delta) {
         shadowFloor = graphics.pose().last().pose().m32() + delta;
@@ -130,6 +136,8 @@ public final class GuiUtil {
         graphics.fill(x + 1, y + 1, x + w - 1, y + h - 1, fill);
     }
 
+    // Scales the alpha of a text color. Kept at 5 or more because the font draws colors with an
+    // alpha under 4 fully opaque.
     public static int withAlpha(int argb, float alpha) {
         int scaledAlpha = (int) (((argb >>> 24) & 0xFF) * Mth.clamp(alpha, 0, 1));
         return (Math.max(scaledAlpha, 5) << 24) | (argb & 0xFFFFFF);
