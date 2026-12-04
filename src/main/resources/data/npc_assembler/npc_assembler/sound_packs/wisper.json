@@ -1,0 +1,1 @@
+{ "name": "npc_assembler.sound_pack.wisper", "icon": "minecraft:feather", "sound": "minecraft:block.powder_snow.break", "volume": 0.6, "pitch": 1.0, "pitch_range": 0.2, "every": 2, "order": 30 }

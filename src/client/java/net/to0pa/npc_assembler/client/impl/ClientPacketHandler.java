@@ -1,0 +1,91 @@
+package net.to0pa.npc_assembler.client.impl;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.world.entity.Entity;
+import net.to0pa.npc_assembler.client.PlatformClient;
+import net.to0pa.npc_assembler.client.impl.dialog.ClientDialog;
+import net.to0pa.npc_assembler.client.impl.dialog.ItemPopup;
+import net.to0pa.npc_assembler.client.impl.editor.EditorScreen;
+import net.to0pa.npc_assembler.impl.block.Unknown;
+import net.to0pa.npc_assembler.impl.network.LargePayloads;
+import net.to0pa.npc_assembler.impl.network.NpcPacket;
+import net.to0pa.npc_assembler.impl.network.PacketRegistry;
+import net.to0pa.npc_assembler.impl.network.clientbound.*;
+import net.to0pa.npc_assembler.impl.npc.NpcBehavior;
+import net.to0pa.npc_assembler.impl.server.SoundPacks;
+import net.to0pa.npc_assembler.impl.theme.Themes;
+import org.jetbrains.annotations.ApiStatus;
+
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Consumer;
+
+@ApiStatus.Internal
+public final class ClientPacketHandler {
+    private ClientPacketHandler() {}
+
+    // Registers all clientbound handlers, called once from ClientHooks.init. Handler classes are named here
+    // (client-only), never in common classes, so a dedicated server never links them.
+    public static void init() {
+        register(ClientboundOpenEditor.TYPE, ClientPacketHandler::openEditor);
+        register(ClientboundShowDialog.TYPE, ClientPacketHandler::showDialog);
+        register(ClientboundCloseDialog.TYPE, ClientPacketHandler::closeDialog);
+        register(ClientboundSpawnParticles.TYPE, packet -> ClientParticles.spawn(packet.particle(), packet.x(), packet.y(), packet.z(),
+                packet.amount(), packet.radius(), packet.speed(), packet.gravity(), packet.customGravity()));
+        register(ClientboundItemPopup.TYPE, packet -> ItemPopup.show(packet.kind(), packet.item()));
+        register(ClientboundLargePart.TYPE, LargePayloads::onClientboundPart);
+        register(ClientboundNpcLook.TYPE, ClientPacketHandler::npcLook);
+        register(ClientboundSyncSoundPacks.TYPE, packet -> SoundPacks.reload(packet.soundPacks()));
+        register(ClientboundSyncThemes.TYPE, packet -> Themes.reload(packet.themes()));
+    }
+
+    private static <T extends NpcPacket> void register(CustomPacketPayload.Type<T> type, Consumer<T> handler) {
+        PacketRegistry.setClientboundHandler(type, handler);
+        PlatformClient.INSTANCE.registerClientboundHandler(type, handler);
+    }
+
+    public static void openEditor(ClientboundOpenEditor packet) {
+        EditorScreen screen = new EditorScreen(packet.entityId(), packet.program());
+        screen.setTemplates(packet.templates());
+        Minecraft.getInstance().setScreen(screen);
+        // unknown blocks the server knows but this client doesn't would fail to decode loudly, so warn on the action bar instead
+        Set<String> missingOnClient = new TreeSet<>();
+        packet.program().forEachBlock(block -> {
+            if (block instanceof Unknown unknown && !packet.unknownOnServer().contains(unknown.type())) {
+                missingOnClient.add(unknown.type());
+            }
+        });
+        if (!missingOnClient.isEmpty() && Minecraft.getInstance().player != null) {
+            Minecraft.getInstance().player.displayClientMessage(
+                    Component.translatable("npc_assembler.message.unknown_blocks", String.join(", ", missingOnClient)), true);
+        }
+    }
+
+    public static void npcLook(ClientboundNpcLook packet) {
+        ClientLevel level = Minecraft.getInstance().level;
+        if (level == null) {
+            return;
+        }
+        Entity entity = level.getEntity(packet.entityId());
+        if (entity != null) {
+            NpcBehavior.setClientLookMode(entity, packet.lookMode());
+        }
+    }
+
+    public static void showDialog(ClientboundShowDialog packet) {
+        ClientDialog.show(packet.sequence(), packet.entityId(), packet.info(), packet.pages(), packet.answers(), packet.more());
+    }
+
+    public static void closeDialog(ClientboundCloseDialog packet) {
+        if (packet.cinematic()) {
+            ClientDialog.hide();
+        } else if (packet.paused()) {
+            ClientDialog.pause();
+        } else {
+            ClientDialog.close();
+        }
+    }
+}

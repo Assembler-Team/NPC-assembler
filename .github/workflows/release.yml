@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Stonecutter 0.10 needs a Java 25+ runtime to run Gradle itself.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: gradle/actions/setup-gradle@v3
+
+      # Builds every Minecraft version + loader and collects the jars into build/libs/<mod version>/
+      - name: Build all versions
+        run: ./gradlew buildAll --console=plain
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/libs/*/*.jar
+          body_path: CHANGELOG-latest.md
+          fail_on_unmatched_files: true
+
+      # Publish to Modrinth/CurseForge once real project ids are set in
+      # stonecutter.properties.toml (publish.modrinth_id / publish.curseforge_id):
+      #
+      # - name: Publish to Modrinth
+      #   env:
+      #     MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+      #   run: ./gradlew publishModrinth --console=plain
+      #
+      # - name: Publish to CurseForge
+      #   env:
+      #     CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+      #   run: ./gradlew publishCurseForge --console=plain

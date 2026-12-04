@@ -1,0 +1,1 @@
+{ "name": "npc_assembler.sound_pack.villager", "icon": "minecraft:emerald", "sound": "minecraft:entity.villager.ambient", "volume": 0.5, "pitch": 1.0, "pitch_range": 0.3, "every": 10, "order": 60 }

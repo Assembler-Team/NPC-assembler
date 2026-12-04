@@ -1,0 +1,8 @@
+{
+  "npc_assembler": {
+    "scaling": "tile",
+    "border": 3,
+    "_comment": "fit false: the middle is repeated exactly as drawn, even if it is not plain",
+    "fit": false
+  }
+}

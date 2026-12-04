@@ -1,0 +1,1384 @@
+package net.to0pa.npc_assembler.client.impl.editor;
+
+import net.minecraft.ChatFormatting;
+import net.minecraft.Util;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.MultiLineEditBox;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.to0pa.npc_assembler.NpcAssembler;
+import net.to0pa.npc_assembler.api.NpcProgram;
+import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.client.api.BlockEditors;
+import net.to0pa.npc_assembler.client.api.BlockPanel;
+import net.to0pa.npc_assembler.client.impl.ClientParticles;
+import net.to0pa.npc_assembler.client.impl.GuiUtil;
+import net.to0pa.npc_assembler.client.impl.SoundPackAudio;
+import net.to0pa.npc_assembler.impl.backport.mannequin.Mannequin;
+import net.to0pa.npc_assembler.impl.block.*;
+import net.to0pa.npc_assembler.impl.server.SoundPacks;
+import net.to0pa.npc_assembler.impl.theme.Theme;
+import net.to0pa.npc_assembler.impl.theme.Themes;
+import org.jetbrains.annotations.ApiStatus;
+
+import java.util.*;
+import java.util.function.*;
+
+@ApiStatus.Internal
+public final class Inspector implements BlockPanel {
+    static final Object BASE = new Object();
+    static final int WIDTH = 214;
+    private static final int PAD = 8;
+    // Room for the panel title left of the close button. Longer names scroll (EditorSkin.drawScrollingTitle).
+    private static final int TITLE_MAX_WIDTH = WIDTH - PAD * 2 - 16 - 4;
+    private static final int FIELD_H = 16;
+    private static final int GAP = 4;
+    private static final int ANSWER_LENGTH = 64;
+    private static final int CATEGORY_MARGIN = 5;
+    private static final int MENU_BUTTON_H = 24;
+    private static final int BACK_W = 16 + 2;
+
+    private record Label(Component text, int x, int y, int color) {
+    }
+
+    final Object target;
+    private final EditorScreen screen;
+    private final List<AbstractWidget> widgets = new ArrayList<>();
+    private final List<Label> labels = new ArrayList<>();
+    private int x;
+    private int y;
+    private int height;
+    private int cursorY;
+    private int contentTop;
+    int page;
+    private Consumer<GuiGraphics> swatch = graphics -> {
+    };
+    private boolean removeArmed;
+
+    private enum BaseMenu {MAIN, CHAT, ENTITY}
+
+    private BaseMenu baseMenu = BaseMenu.MAIN;
+
+    private enum Motion {STILL, OPENING, CLOSING}
+
+    private Motion motion = Motion.STILL;
+    private long motionStart;
+    private int fromX;
+    private int fromY;
+    private int fromW;
+    private int fromH;
+    private final Map<AbstractWidget, int[]> home = new HashMap<>();
+    private int maxHeight = Integer.MAX_VALUE;
+    private double scroll;
+    private double targetScroll;
+    private long lastFrame;
+
+    Inspector(EditorScreen screen, Object target) {
+        this.screen = screen;
+        this.target = target;
+    }
+
+    int height() {
+        return height;
+    }
+
+    boolean contains(double mx, double my) {
+        return mx >= x && mx < x + WIDTH && my >= y && my < y + shownHeight();
+    }
+
+    private int shownHeight() {
+        return Math.min(height, maxHeight);
+    }
+
+    void setMaxHeight(int maxHeight) {
+        this.maxHeight = Math.max(40, maxHeight);
+        scrollBy(0);
+    }
+
+    void scrollBy(double amount) {
+        int max = Math.max(0, height - shownHeight());
+        targetScroll = Mth.clamp(targetScroll + amount, 0, max);
+        scroll = Mth.clamp(scroll, 0, max);
+    }
+
+    private void animateScroll() {
+        long now = System.nanoTime();
+        double seconds = lastFrame == 0 ? 0 : Math.min(0.1, (now - lastFrame) / 1.0E9);
+        lastFrame = now;
+        scroll = EditorScreen.ease(scroll, targetScroll, seconds);
+    }
+
+    void build(int x, int y) {
+        this.x = x;
+        this.y = y;
+        widgets.clear();
+        labels.clear();
+        swatch = graphics -> {
+        };
+        cursorY = y + PAD;
+
+        boolean submenu = target == BASE && baseMenu != BaseMenu.MAIN;
+        Component title;
+        if (target == BASE) {
+            title = Component.translatable(baseTitleKey());
+        } else {
+            title = Component.translatable(((Program) target).kind().translationKey());
+        }
+        int titleY = cursorY - 2;
+        int titleWidth = submenu ? TITLE_MAX_WIDTH - BACK_W : TITLE_MAX_WIDTH;
+        swatch = swatch.andThen(graphics -> EditorSkin.drawScrollingTitle(graphics, screen.font(), title, x + PAD, titleY,
+                titleWidth, Theme.get().panelText));
+        cursorY += EditorSkin.TITLE_HEIGHT + 1;
+        if (submenu) {
+            add(new EditorSkin.IconButton("left", x + WIDTH - PAD - 16 - BACK_W, y + PAD - 3, 16,
+                    Component.translatable("npc_assembler.editor.settings_back"), value -> showBaseMenu(BaseMenu.MAIN)));
+        }
+        add(new EditorSkin.IconButton("close", x + WIDTH - PAD - 16, y + PAD - 3, 16,
+                Component.translatable("npc_assembler.editor.close_panel"), value -> screen.closeInspector()));
+        cursorY += 4;
+        contentTop = cursorY;
+
+        if (target == BASE) {
+            buildBase(screen.program().info);
+        } else {
+            Program block = (Program) target;
+            try {
+                BlockEditors.of(block).buildPanel(this, block);
+            } catch (RuntimeException error) {
+                NpcAssembler.LOGGER.error("Settings panel of {} failed", block.kind(), error);
+                warning(Component.literal(error.toString()));
+            }
+        }
+        height = cursorY - y + PAD - GAP;
+        home.clear();
+        for (AbstractWidget widget : widgets) {
+            home.put(widget, new int[]{widget.getX(), widget.getY()});
+        }
+    }
+
+    void remove() {
+        detach();
+        widgets.clear();
+    }
+
+    void detach() {
+        widgets.forEach(screen::removePanelWidget);
+    }
+
+    void startOpening(int bx, int by, int bw, int bh) {
+        fromW = Math.min(bw, 24);
+        fromH = Math.min(bh, 12);
+        fromX = bx + (bw - fromW) / 2;
+        fromY = by + (bh - fromH) / 2;
+        motion = Motion.OPENING;
+        motionStart = Util.getMillis();
+    }
+
+    void startClosing() {
+        detach();
+        motion = Motion.CLOSING;
+        motionStart = Util.getMillis();
+    }
+
+    boolean moving() {
+        return motion != Motion.STILL;
+    }
+
+    boolean closed() {
+        return motion == Motion.CLOSING && progress(Theme.get().panelCloseMs) >= 1.0F;
+    }
+
+    private float progress(int duration) {
+        return duration <= 0 ? 1.0F : Math.min(1.0F, (Util.getMillis() - motionStart) / (float) duration);
+    }
+
+    void render(GuiGraphics graphics, Font font, int screenW, int mouseX, int mouseY, float partialTick) {
+        Theme theme = Theme.get();
+        if (motion == Motion.OPENING) {
+            float phase = progress(theme.panelOpenMs);
+            // ease out (quint): leaves the block quickly, settles softly
+            float eased = 1.0F - (float) Math.pow(1.0F - phase, 5);
+            int rx = Math.round(fromX + (x - fromX) * eased);
+            int ry = Math.round(fromY + (y - fromY) * eased);
+            int rw = Math.round(fromW + (WIDTH - fromW) * eased);
+            int rh = Math.round(fromH + (shownHeight() - fromH) * eased);
+            GuiUtil.slicedShadowed(graphics, EditorSkin.PANEL, rx, ry, rw, rh);
+            graphics.flush();
+            // the content rides along with the frame's top-left corner and is revealed as it grows
+            graphics.enableScissor(rx + 1, ry + 1, rx + rw - 1, ry + rh - 1);
+            drawContent(graphics, font, rx - x, ry - y - (int) scroll, ry, ry + rh, mouseX, mouseY, partialTick);
+            graphics.disableScissor();
+            if (phase >= 1.0F) {
+                motion = Motion.STILL;
+            }
+            return;
+        }
+        int dx = 0;
+        if (motion == Motion.CLOSING) {
+            float phase = progress(theme.panelCloseMs);
+            float eased = phase * phase * phase; // ease in: starts gently, then leaves
+            dx = Math.round((screenW - x + 4) * eased);
+        }
+        animateScroll();
+        int shown = shownHeight();
+        GuiUtil.slicedShadowed(graphics, EditorSkin.PANEL, x + dx, y, WIDTH, shown);
+        graphics.flush();
+        graphics.enableScissor(x + dx + 1, y + 1, x + dx + WIDTH - 1, y + shown - 1);
+        drawContent(graphics, font, dx, -(int) scroll, y, y + shown, mouseX, mouseY, partialTick);
+        graphics.disableScissor();
+        if (height > shown) {
+            // scroll bar: where the visible part sits in the whole panel
+            int barH = Math.max(12, shown * (shown - 4) / height);
+            int barY = y + 2 + (int) ((shown - 4 - barH) * scroll / (height - shown));
+            int barX = x + dx + WIDTH - 5;
+            graphics.fill(barX, barY, barX + 2, barY + barH, (theme.panelText & 0xFFFFFF) | 0xC0000000);
+        }
+    }
+
+    private void drawContent(GuiGraphics graphics, Font font, int dx, int dy, int clipTop, int clipBottom,
+                             int mouseX, int mouseY, float partialTick) {
+        graphics.pose().pushPose();
+        graphics.pose().translate(dx, dy, 0);
+        for (Label label : labels) {
+            graphics.drawString(font, label.text, label.x, label.y, label.color, false);
+        }
+        swatch.accept(graphics);
+        graphics.pose().popPose();
+        boolean still = motion == Motion.STILL;
+        for (AbstractWidget widget : widgets) {
+            int[] pos = home.get(widget);
+            if (pos != null) {
+                widget.setX(pos[0] + dx);
+                widget.setY(pos[1] + dy);
+            }
+            // scrolled out of sight: hidden, so it can't be clicked under the bars
+            widget.visible = widget.getY() + widget.getHeight() > clipTop && widget.getY() < clipBottom;
+            // no hover effects while the panel is moving
+            widget.render(graphics, still ? mouseX : -1000, still ? mouseY : -1000, partialTick);
+        }
+        graphics.flush();
+    }
+
+    private String baseTitleKey() {
+        return switch (baseMenu) {
+            case CHAT -> "npc_assembler.editor.chat_settings";
+            case ENTITY -> "npc_assembler.editor.entity_settings";
+            case MAIN -> "npc_assembler.editor.base";
+        };
+    }
+
+    private void buildBase(NpcInfo info) {
+        switch (baseMenu) {
+            case CHAT -> buildChatSettings(info);
+            case ENTITY -> buildEntitySettings(info);
+            case MAIN -> buildBaseMenu();
+        }
+    }
+
+    private void buildBaseMenu() {
+        menuButton("menu_chat", "npc_assembler.editor.chat_settings_open", "npc_assembler.editor.chat_settings_hint", BaseMenu.CHAT);
+        menuButton("menu_entity", "npc_assembler.editor.entity_settings_open", "npc_assembler.editor.entity_settings_hint", BaseMenu.ENTITY);
+
+        category("npc_assembler.editor.category.remove");
+        // two clicks, so it is not removed by accident
+        Button remove = new EditorSkin.SkinnedButton("button_danger", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.remove_npc"), text -> {
+            if (removeArmed) {
+                screen.removeNpc();
+            } else {
+                removeArmed = true;
+                text.setMessage(Component.translatable("npc_assembler.editor.remove_npc_confirm")
+                        .withStyle(ChatFormatting.RED));
+            }
+        });
+        add(remove);
+        cursorY += FIELD_H + 2 + GAP;
+    }
+
+    private void menuButton(String icon, String key, String hintKey, BaseMenu menu) {
+        add(new EditorSkin.IconTextButton(icon, x + PAD, cursorY, WIDTH - PAD * 2, MENU_BUTTON_H,
+                Component.translatable(key), pressed -> showBaseMenu(menu)));
+        cursorY += MENU_BUTTON_H + 3;
+        label(Component.translatable(hintKey));
+        cursorY += GAP + 4;
+    }
+
+    private void showBaseMenu(BaseMenu menu) {
+        baseMenu = menu;
+        removeArmed = false;
+        scroll = 0;
+        targetScroll = 0;
+        screen.rebuildInspector();
+    }
+
+    // The conversation settings page: dialog box, voice, name tag, home.
+    private void buildChatSettings(NpcInfo info) {
+        Font font = screen.font();
+        category("npc_assembler.editor.category.visuals");
+        text("npc_assembler.editor.name", info.name, 64, value -> info.name = value);
+
+        caption("npc_assembler.editor.name_color");
+        EditBox color = new EditorSkin.Field(font, x + PAD, cursorY, 70, FIELD_H, Component.empty());
+        color.setMaxLength(6);
+        color.setValue(String.format("%06X", info.nameColor & 0xFFFFFF));
+        color.setResponder(text -> {
+            try {
+                info.nameColor = Integer.parseInt(text, 16) & 0xFFFFFF;
+                screen.markEdited();
+            } catch (NumberFormatException ignored) {
+                // keep the last valid color while typing
+            }
+        });
+        add(color);
+        add(new EditorSkin.ColorSwatch(x + PAD + 76, cursorY, FIELD_H, Component.translatable("npc_assembler.editor.color_picker_open"),
+                () -> info.nameColor, () -> Minecraft.getInstance().setScreen(new ColorPickerScreen(screen, info.nameColor, picked -> {
+            screen.pushUndo();
+            info.nameColor = picked;
+            screen.markEdited();
+        }))));
+        cursorY += FIELD_H + GAP;
+
+        caption("npc_assembler.editor.model_offset");
+        int third = (WIDTH - PAD * 4) / 3;
+        EditBox ox = new EditorSkin.Field(font, x + PAD, cursorY, third, FIELD_H, Component.empty());
+        ox.setValue(Integer.toString(info.modelOffsetX));
+        ox.setResponder(text -> parseInt(text, newValue -> info.modelOffsetX = newValue));
+        EditBox oy = new EditorSkin.Field(font, x + PAD * 2 + third, cursorY, third, FIELD_H, Component.empty());
+        oy.setValue(Integer.toString(info.modelOffsetY));
+        oy.setResponder(text -> parseInt(text, newValue -> info.modelOffsetY = newValue));
+        EditBox size = new EditorSkin.Field(font, x + PAD * 3 + third * 2, cursorY, third, FIELD_H, Component.empty());
+        size.setValue(Integer.toString(info.modelScale));
+        size.setResponder(text -> parseInt(text, newValue -> info.modelScale = clamp(newValue, 10, 400)));
+        add(ox);
+        add(oy);
+        add(size);
+        cursorY += FIELD_H + GAP;
+
+        category("npc_assembler.editor.category.voice");
+        caption("npc_assembler.editor.typing_speed");
+        EditBox speed = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H, Component.empty());
+        speed.setValue(Float.toString(info.typingSpeed));
+        speed.setResponder(text -> {
+            try {
+                info.typingSpeed = Mth.clamp(Float.parseFloat(text), 0.05F, 20F);
+                screen.markEdited();
+            } catch (NumberFormatException ignored) {
+                // wait for a valid number
+            }
+        });
+        add(speed);
+        cursorY += FIELD_H + GAP;
+        caption("npc_assembler.editor.sound_pack");
+        SoundPacks.SoundPack pack = SoundPacks.of(info);
+        int playW = FIELD_H + 2;
+        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2 - playW - 4, FIELD_H + 2, pack.name(), value -> Minecraft.getInstance().setScreen(
+                new SoundPackScreen(screen, info, id -> {
+                    screen.pushUndo();
+                    if (id.equals(SoundPacks.CUSTOM) && info.customSound.isEmpty()) {
+                        // start the custom pack from the pack it replaces
+                        SoundPacks.SoundPack from = SoundPacks.of(info);
+                        info.customSound = from.sound().map(ResourceLocation::toString).orElse("");
+                        info.customVolume = from.volume();
+                        info.customPitch = from.pitch();
+                        info.customPitchRange = from.pitchRange();
+                        info.customEvery = from.every();
+                    }
+                    info.soundPack = id;
+                    screen.markEdited();
+                }))));
+        add(new EditorSkin.IconButton("right", x + WIDTH - PAD - playW, cursorY, playW,
+                Component.translatable("npc_assembler.sound_pack_picker.preview"),
+                value -> previewTyping(SoundPacks.of(info), info.typingSpeed)));
+        cursorY += FIELD_H + 2 + GAP;
+        if (SoundPacks.CUSTOM.equals(info.soundPack)) {
+            buildCustomSound(info);
+        }
+        caption("npc_assembler.editor.theme");
+        Component themeName = Themes.all().stream().filter(entry -> entry.id().toString().equals(info.theme)).findFirst()
+                .map(Themes::name).orElse(Component.literal(info.theme));
+        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, themeName,
+                value -> Minecraft.getInstance().setScreen(
+                        new ThemeScreen(screen, info, id -> {
+                            screen.pushUndo();
+                            info.theme = id;
+                            screen.markEdited();
+                        }))));
+        cursorY += FIELD_H + 2 + GAP;
+
+        number("npc_assembler.editor.cooldown", info.cooldownSeconds, value -> info.cooldownSeconds = Math.max(0, value));
+        category("npc_assembler.editor.category.conversation");
+        toggle("npc_assembler.editor.freeze", info.freezePlayer, value -> info.freezePlayer = value);
+        toggle("npc_assembler.editor.lock_camera", info.lockCamera, value -> info.lockCamera = value);
+        toggle("npc_assembler.editor.allow_exit", info.allowExit, value -> info.allowExit = value);
+        cursorY += GAP;
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.look"),
+                List.of(LookMode.values()), info.lookMode, mode -> Component.translatable(mode.translationKey()), newValue -> {
+            info.lookMode = newValue;
+            screen.markEdited();
+        }));
+        cursorY += FIELD_H + 2 + GAP;
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.name_display"),
+                List.of(NameDisplay.values()), info.nameDisplay, display -> Component.translatable(display.translationKey()), newValue -> {
+            info.nameDisplay = newValue;
+            screen.markEdited();
+        }));
+        cursorY += FIELD_H + 2 + GAP;
+
+        category("npc_assembler.editor.category.home");
+        caption("npc_assembler.editor.home_position");
+        int homeW = (WIDTH - PAD * 4) / 3;
+        int[] home = {info.homeX, info.homeY, info.homeZ};
+        for (int i = 0; i < 3; i++) {
+            int axis = i;
+            EditBox field = new EditorSkin.Field(font, x + PAD + (homeW + PAD) * i, cursorY, homeW, FIELD_H, Component.empty());
+            field.setMaxLength(9);
+            field.setValue(info.hasHome ? Integer.toString(home[i]) : "");
+            field.setResponder(text -> parseInt(text, newValue -> {
+                info.hasHome = true;
+                switch (axis) {
+                    case 0 -> info.homeX = newValue;
+                    case 1 -> info.homeY = newValue;
+                    default -> info.homeZ = newValue;
+                }
+            }));
+            add(field);
+        }
+        cursorY += FIELD_H + GAP;
+        Entity npcEntity = screen.npcEntity();
+        Button here = new EditorSkin.SkinnedButton("button", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.home_here"), text -> {
+            Entity entity = screen.npcEntity();
+            if (entity == null) {
+                return;
+            }
+            screen.pushUndo();
+            info.setHome(entity.getBlockX(), entity.getBlockY(), entity.getBlockZ());
+            screen.markEdited();
+            screen.rebuildInspector();
+        });
+        here.active = npcEntity != null;
+        add(here);
+        cursorY += FIELD_H + 2 + GAP;
+        toggle("npc_assembler.editor.return_home", info.returnHome, text -> info.returnHome = text);
+        toggle("npc_assembler.editor.relative", info.relative, text -> setRelative(info, text));
+        if (info.relative) {
+            label(Component.translatable("npc_assembler.editor.relative_hint"));
+        }
+    }
+
+    // The vanilla entity settings page: AI, damage, sounds, equipment.
+    private void buildEntitySettings(NpcInfo info) {
+        category("npc_assembler.editor.category.behavior");
+        toggle("npc_assembler.editor.disable_ai", info.disableAi, value -> info.disableAi = value);
+        toggle("npc_assembler.editor.invulnerable", info.invulnerable, value -> info.invulnerable = value);
+        toggle("npc_assembler.editor.silent", info.silent, value -> info.silent = value);
+
+        if (screen.npcEntity() instanceof Mannequin) {
+            buildMannequin(info);
+        }
+
+        category("npc_assembler.editor.category.equipment");
+        // shown as the NPC's defaults from now on, even when the entity had nothing to fill it with
+        info.hasEquipment = true;
+        label(Component.translatable("npc_assembler.editor.equipment_count", info.equipment.itemCount()));
+        button(Component.translatable("npc_assembler.editor.equipment_edit"), () -> screen.openEquipmentEditor(info.equipment));
+    }
+
+    private void buildMannequin(NpcInfo info) {
+        // shown as the NPC's own from now on, like the equipment
+        info.hasMannequin = true;
+        category("npc_assembler.editor.category.mannequin");
+        text("npc_assembler.editor.mannequin_skin", info.mannequinSkin, 16, value -> info.mannequinSkin = value.trim());
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.mannequin_pose"),
+                List.of(MannequinPose.values()), info.mannequinPose, pose -> Component.translatable(pose.translationKey()), newValue -> {
+            info.mannequinPose = newValue;
+            screen.markEdited();
+        }));
+        cursorY += FIELD_H + 2 + GAP;
+    }
+
+    void buildDialog(Dialog dialog) {
+        Font font = screen.font();
+
+        category("npc_assembler.editor.category.speech");
+        page = Mth.clamp(page, 0, dialog.pages.size() - 1);
+        Component pageLabel = Component.translatable("npc_assembler.editor.page", page + 1, dialog.pages.size());
+        labels.add(new Label(pageLabel, x + PAD, cursorY + 4, Theme.get().panelText));
+        int bx = x + WIDTH - PAD - 3 * 18 - 16;
+        add(small(bx, "left", "npc_assembler.editor.page_previous", page > 0, () -> page--));
+        add(small(bx + 18, "right", "npc_assembler.editor.page_next", page < dialog.pages.size() - 1, () -> page++));
+        add(small(bx + 36, "plus", "npc_assembler.editor.page_add", dialog.pages.size() < Dialog.MAX_PAGES, () -> {
+            screen.pushUndo();
+            dialog.pages.add(page + 1, "");
+            page++;
+        }));
+        add(small(bx + 54, "minus", "npc_assembler.editor.page_remove", dialog.pages.size() > 1, () -> {
+            screen.pushUndo();
+            dialog.pages.remove(page);
+            page = Math.max(0, page - 1);
+        }));
+        cursorY += 18;
+
+        MultiLineEditBox text = new RichTextArea(font, x + PAD, cursorY, WIDTH - PAD * 2 - 20, 62,
+                Component.translatable("npc_assembler.editor.text_hint"), Component.empty(), TextEditorScreen.PALETTE);
+        text.setCharacterLimit(Dialog.MAX_PAGE_LENGTH);
+        text.setValue(dialog.pages.get(page));
+        int editedPage = page;
+        text.setValueListener(newText -> {
+            dialog.pages.set(editedPage, newText);
+            screen.markEdited();
+        });
+        add(text);
+        add(pen(x + WIDTH - PAD - 16, text::getValue, Dialog.MAX_PAGE_LENGTH, newText -> dialog.pages.set(editedPage, newText)));
+        cursorY += 62 + GAP + 10;
+
+        category("npc_assembler.editor.answers");
+        if (dialog.answers.isEmpty()) {
+            labels.add(new Label(Component.translatable("npc_assembler.editor.no_answers"), x + PAD, cursorY,
+                    Theme.get().panelText));
+            cursorY += 12;
+        }
+        for (int i = 0; i < dialog.answers.size(); i++) {
+            Dialog.Answer answer = dialog.answers.get(i);
+            int index = i;
+            EditBox box = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 2 - 40, FIELD_H, Component.empty())
+                    .withVariables(VariableCompleter.NAMES);
+            box.setMaxLength(ANSWER_LENGTH);
+            box.setValue(answer.text);
+            box.setResponder(newValue -> {
+                answer.text = newValue;
+                screen.markEdited();
+            });
+            add(box);
+            add(pen(x + WIDTH - PAD - 36, box::getValue, ANSWER_LENGTH, newText -> answer.text = newText));
+            add(small(x + WIDTH - PAD - 16, "close", "npc_assembler.editor.answer_remove", true, () -> {
+                screen.pushUndo();
+                dialog.answers.remove(index);
+            }));
+            cursorY += FIELD_H + 2;
+        }
+        cursorY += 2;
+        Button addAnswer = new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.add_answer"), value -> {
+            screen.pushUndo();
+            dialog.answers.add(new Dialog.Answer(
+                    Component.translatable("npc_assembler.editor.new_answer").getString(), ShortcutKey.NONE, new ArrayList<>()));
+            screen.rebuildInspector();
+        });
+        addAnswer.active = dialog.answers.size() < Dialog.MAX_ANSWERS;
+        add(addAnswer);
+        cursorY += FIELD_H + 2 + GAP;
+    }
+
+    void buildCommand(Command command) {
+        MultiLineEditBox box = new EditorSkin.Area(screen.font(), x + PAD, cursorY, WIDTH - PAD * 2, 70,
+                Component.translatable("npc_assembler.editor.commands_hint"), Component.empty());
+        box.setCharacterLimit(4000);
+        box.setValue(String.join("\n", command.commands));
+        box.setValueListener(value -> {
+            command.commands = new ArrayList<>(Arrays.asList(value.split("\n", -1)));
+            screen.markEdited();
+        });
+        add(box);
+        cursorY += 70 + GAP + 10; // room for the "12/4000" counter under the box
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.run_as"),
+                List.of(Command.RunAs.values()), command.runAs, value -> Component.translatable(value.translationKey()), newValue -> {
+            command.runAs = newValue;
+            screen.markEdited();
+        }));
+        cursorY += FIELD_H + 2 + GAP;
+    }
+
+    void buildTrade(Trade block) {
+        Font font = screen.font();
+        Theme theme = Theme.get();
+        if (block.trades.isEmpty()) {
+            label(Component.translatable("npc_assembler.editor.no_trades"), theme.panelText);
+        }
+        for (int i = 0; i < block.trades.size(); i++) {
+            Trade.Offer trade = block.trades.get(i);
+            int index = i;
+            if (i > 0) {
+                int lineY = cursorY - 3;
+                swatch = swatch.andThen(graphics -> graphics.fill(x + PAD, lineY, x + WIDTH - PAD, lineY + 1,
+                        (Theme.get().panelText & 0xFFFFFF) | 0x40000000));
+            }
+            labels.add(new Label(Component.translatable("npc_assembler.editor.trade_number", i + 1), x + PAD, cursorY + 4,
+                    theme.panelText));
+            add(small(x + WIDTH - PAD - 16, "close", "npc_assembler.editor.trade_remove", true, () -> {
+                screen.pushUndo();
+                block.trades.remove(index);
+            }));
+            cursorY += 18;
+            itemRow(font, trade, Trade.Slot.COST_A, "npc_assembler.editor.trade_cost");
+            itemRow(font, trade, Trade.Slot.COST_B, "npc_assembler.editor.trade_cost_b");
+            itemRow(font, trade, Trade.Slot.RESULT, "npc_assembler.editor.trade_result");
+            labels.add(new Label(Component.translatable("npc_assembler.editor.trade_uses"), x + PAD, cursorY + 4,
+                    theme.panelText));
+            EditBox uses = new EditorSkin.Field(font, x + WIDTH - PAD - TRADE_COUNT_W, cursorY, TRADE_COUNT_W, FIELD_H,
+                    Component.translatable("npc_assembler.editor.trade_uses"));
+            uses.setMaxLength(3);
+            uses.setValue(Integer.toString(trade.maxUses));
+            uses.setResponder(text -> parseInt(text, newValue -> trade.maxUses = clamp(newValue, 1, Trade.MAX_USES)));
+            add(uses);
+            cursorY += FIELD_H + GAP + 6;
+        }
+        Button addTrade = new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.add_trade"), text -> {
+            screen.pushUndo();
+            block.trades.add(Trade.Offer.createDefault());
+            screen.markEdited();
+            screen.rebuildInspector();
+        });
+        addTrade.active = block.trades.size() < Trade.MAX_TRADES;
+        add(addTrade);
+        cursorY += FIELD_H + 2 + GAP;
+        labels.add(new Label(Component.translatable("npc_assembler.editor.trade_help"), x + PAD, cursorY, theme.panelText));
+        cursorY += 12;
+    }
+
+    private static final int TRADE_COUNT_W = 28;
+
+    // An item slot, id field and count field on one line. Picked items keep their custom data.
+    private void itemRow(Font font, Trade.Offer trade, Trade.Slot slot, String hintKey) {
+        int rowY = cursorY;
+        int fieldX = x + PAD + 22;
+        int fieldW = WIDTH - PAD * 2 - 22 - 4 - TRADE_COUNT_W;
+        HolderLookup.Provider registries = screen.registries();
+        ItemStack[] shown = {trade.stack(slot, registries)};
+        EditorSkin.Field box = new EditorSkin.Field(font, fieldX, rowY, fieldW, FIELD_H, Component.translatable(hintKey));
+        box.setMaxLength(100);
+        box.setValue(trade.id(slot));
+        box.setHint(Component.translatable(hintKey).withStyle(ChatFormatting.GRAY));
+        Runnable recolor = () -> {
+            Theme theme = Theme.get();
+            String id = trade.id(slot);
+            if (trade.data[slot.ordinal()] != null) {
+                box.setTextColor(theme.fieldTextCustom);
+            } else if (id.isBlank() || Trade.item(id).isPresent()) {
+                box.setTextColor(theme.fieldText);
+            } else {
+                box.setTextColor(theme.colorWarning);
+            }
+        };
+        recolor.run();
+        box.setResponder(newValue -> {
+            trade.setId(slot, newValue.trim());
+            shown[0] = trade.stack(slot, registries);
+            recolor.run();
+            screen.markEdited();
+        });
+        add(box);
+        EditBox amount = new EditorSkin.Field(font, x + WIDTH - PAD - TRADE_COUNT_W, rowY, TRADE_COUNT_W, FIELD_H,
+                Component.translatable("npc_assembler.editor.trade_count_field"));
+        amount.setMaxLength(2);
+        amount.setValue(Integer.toString(trade.count(slot)));
+        amount.setResponder(text -> parseInt(text, newValue -> {
+            trade.setCount(slot, newValue);
+            shown[0] = trade.stack(slot, registries);
+        }));
+        add(amount);
+        add(new EditorSkin.ItemSlot(x + PAD, rowY - 1, Component.translatable("npc_assembler.editor.trade_pick"),
+                () -> shown[0].isEmpty() && !trade.id(slot).isBlank() ? new ItemStack(Items.BARRIER) : shown[0],
+                () -> screen.openItemPicker(picked -> {
+                    screen.pushUndo();
+                    boolean fromInventory = ItemPickerScreen.lastPickFromInventory;
+                    trade.data[slot.ordinal()] = null;
+                    trade.setId(slot, ItemData.itemId(picked));
+                    if (ItemData.isCustom(picked)) {
+                        ItemStack one = picked.copyWithCount(1);
+                        trade.data[slot.ordinal()] = ItemData.save(one, registries).orElse(null);
+                    }
+                    if (fromInventory) {
+                        trade.setCount(slot, picked.getCount());
+                    }
+                    screen.markEdited();
+                })));
+        cursorY += FIELD_H + 2;
+    }
+
+    void buildParticles(Particle block) {
+        Font font = screen.font();
+        Theme theme = Theme.get();
+        caption("npc_assembler.editor.particle_id");
+        int chooseW = 50;
+        int iconW = 18;
+        int fieldX = x + PAD + iconW + 4;
+        EditBox id = new EditorSkin.Field(font, fieldX, cursorY, x + WIDTH - PAD * 2 - chooseW - fieldX, FIELD_H, Component.empty());
+        id.setMaxLength(200);
+        id.setValue(block.particle);
+        id.setCursorPosition(0);
+        id.setHighlightPos(0);
+        id.setTextColor(ClientParticles.options(block.particle).isPresent() ? theme.fieldText : theme.colorWarning);
+        id.setResponder(text -> {
+            block.particle = text.trim();
+            id.setTextColor(ClientParticles.options(text).isPresent() ? theme.fieldText : theme.colorWarning);
+            screen.markEdited();
+        });
+        add(id);
+        int iconX = x + PAD;
+        int iconY = cursorY - 2;
+        swatch = swatch.andThen(graphics -> {
+            EditorSkin.drawSlot(graphics, iconX, iconY);
+            ParticlePickerScreen.drawParticle(graphics, block.particle, iconX + 1, iconY + 1, 16);
+        });
+        add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openParticlePicker(picked -> {
+            screen.pushUndo();
+            block.particle = picked.getNamespace().equals("minecraft") ? picked.getPath() : picked.toString();
+            screen.markEdited();
+        })));
+        cursorY += FIELD_H + GAP;
+
+        caption("npc_assembler.editor.particle_offset");
+        int third = (WIDTH - PAD * 4) / 3;
+        double[] offsets = {block.x, block.y, block.z};
+        for (int i = 0; i < 3; i++) {
+            int axis = i;
+            EditBox field = new EditorSkin.Field(font, x + PAD + (third + PAD) * i, cursorY, third, FIELD_H, Component.empty());
+            field.setMaxLength(6);
+            field.setValue(formatSpeed(offsets[i]));
+            field.setResponder(text -> parseFloat(text, newValue -> {
+                double clamped = Particle.clampOffset(newValue);
+                switch (axis) {
+                    case 0 -> block.x = clamped;
+                    case 1 -> block.y = clamped;
+                    default -> block.z = clamped;
+                }
+            }));
+            add(field);
+        }
+        cursorY += FIELD_H + GAP;
+
+        int half = (WIDTH - PAD * 3) / 2;
+        labels.add(new Label(Component.translatable("npc_assembler.editor.particle_amount"), x + PAD, cursorY, theme.panelText));
+        labels.add(new Label(Component.translatable("npc_assembler.editor.particle_radius"), x + PAD * 2 + half, cursorY, theme.panelText));
+        cursorY += 12;
+        EditBox amount = new EditorSkin.Field(font, x + PAD, cursorY, half, FIELD_H, Component.empty());
+        amount.setMaxLength(4);
+        amount.setValue(Integer.toString(block.amount));
+        amount.setResponder(text -> parseInt(text, newValue -> block.amount = Particle.clampAmount(newValue)));
+        EditBox radius = new EditorSkin.Field(font, x + PAD * 2 + half, cursorY, half, FIELD_H, Component.empty());
+        radius.setMaxLength(5);
+        radius.setValue(formatSpeed(block.radius));
+        radius.setResponder(text -> parseFloat(text, newValue -> block.radius = Particle.clampRadius(newValue)));
+        add(amount);
+        add(radius);
+        cursorY += FIELD_H + GAP;
+
+        labels.add(new Label(Component.translatable("npc_assembler.editor.particle_speed"), x + PAD, cursorY, theme.panelText));
+        labels.add(new Label(Component.translatable("npc_assembler.editor.particle_gravity"), x + PAD * 2 + half, cursorY, theme.panelText));
+        cursorY += 12;
+        EditBox speed = new EditorSkin.Field(font, x + PAD, cursorY, half, FIELD_H, Component.empty());
+        speed.setMaxLength(5);
+        speed.setValue(formatSpeed(block.speed));
+        speed.setResponder(text -> parseFloat(text, newValue -> block.speed = Particle.clampSpeed(newValue)));
+        EditBox gravity = new EditorSkin.Field(font, x + PAD * 2 + half, cursorY, half, FIELD_H, Component.empty());
+        gravity.setMaxLength(5);
+        gravity.setValue(block.hasGravity() ? formatSpeed(block.gravity) : "");
+        gravity.setHint(Component.translatable("npc_assembler.editor.particle_gravity_default").withStyle(ChatFormatting.GRAY));
+        gravity.setResponder(text -> {
+            if (text.isBlank()) {
+                block.gravity = Double.NaN;
+                screen.markEdited();
+            } else {
+                parseFloat(text, newValue -> block.gravity = Mth.clamp(newValue, -5, 5));
+            }
+        });
+        add(speed);
+        add(gravity);
+        cursorY += FIELD_H + GAP;
+    }
+
+    private static void previewTyping(SoundPacks.SoundPack pack, float speed) {
+        PREVIEW = pack;
+        previewShown = 0;
+        previewSpeed = speed;
+        SoundPackAudio.typed(pack, -1, 0);
+    }
+
+    private static SoundPacks.SoundPack PREVIEW;
+    private static float previewShown;
+    private static float previewSpeed;
+
+    static void tickPreview() {
+        if (PREVIEW != null) {
+            int before = (int) previewShown;
+            previewShown += previewSpeed;
+            int after = (int) previewShown;
+            if (after >= 28) {
+                PREVIEW = null;
+            } else {
+                SoundPackAudio.typed(PREVIEW, before, after);
+            }
+        }
+    }
+
+    private void buildCustomSound(NpcInfo info) {
+        Font font = screen.font();
+        Theme theme = Theme.get();
+        caption("npc_assembler.editor.sound_id");
+        int chooseW = 50;
+        EditBox id = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 3 - chooseW, FIELD_H, Component.empty());
+        id.setMaxLength(200);
+        id.setValue(info.customSound);
+        id.setCursorPosition(0);
+        id.setHighlightPos(0);
+        Predicate<String> known = value -> {
+            ResourceLocation key = ResourceLocation.tryParse(value.trim().toLowerCase(Locale.ROOT));
+            return value.isBlank() || key != null && Minecraft.getInstance().getSoundManager().getAvailableSounds().contains(key);
+        };
+        id.setTextColor(known.test(info.customSound) ? theme.fieldText : theme.colorWarning);
+        id.setResponder(text -> {
+            info.customSound = text.trim();
+            id.setTextColor(known.test(text) ? theme.fieldText : theme.colorWarning);
+            screen.markEdited();
+        });
+        add(id);
+        add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openSoundPicker(picked -> {
+            screen.pushUndo();
+            info.customSound = picked.toString();
+            screen.markEdited();
+        })));
+        cursorY += FIELD_H + GAP;
+        int half = (WIDTH - PAD * 3) / 2;
+        labels.add(new Label(Component.translatable("npc_assembler.editor.sound_volume"), x + PAD, cursorY, theme.panelText));
+        labels.add(new Label(Component.translatable("npc_assembler.editor.sound_pitch"), x + PAD * 2 + half, cursorY, theme.panelText));
+        cursorY += 12;
+        EditBox volume = new EditorSkin.Field(font, x + PAD, cursorY, half, FIELD_H, Component.empty());
+        volume.setMaxLength(5);
+        volume.setValue(formatSpeed(info.customVolume));
+        volume.setResponder(text -> parseFloat(text, newValue -> info.customVolume = Mth.clamp(newValue, 0, 1)));
+        EditBox pitch = new EditorSkin.Field(font, x + PAD * 2 + half, cursorY, half, FIELD_H, Component.empty());
+        pitch.setMaxLength(5);
+        pitch.setValue(formatSpeed(info.customPitch));
+        pitch.setResponder(text -> parseFloat(text, newValue -> info.customPitch = Mth.clamp(newValue, 0.5F, 2)));
+        add(volume);
+        add(pitch);
+        cursorY += FIELD_H + GAP;
+        labels.add(new Label(Component.translatable("npc_assembler.editor.sound_pitch_range"), x + PAD, cursorY, theme.panelText));
+        labels.add(new Label(Component.translatable("npc_assembler.editor.sound_every"), x + PAD * 2 + half, cursorY, theme.panelText));
+        cursorY += 12;
+        EditBox range = new EditorSkin.Field(font, x + PAD, cursorY, half, FIELD_H, Component.empty());
+        range.setMaxLength(5);
+        range.setValue(formatSpeed(info.customPitchRange));
+        range.setResponder(text -> parseFloat(text, newValue -> info.customPitchRange = Mth.clamp(newValue, 0, 1.5F)));
+        EditBox every = new EditorSkin.Field(font, x + PAD * 2 + half, cursorY, half, FIELD_H, Component.empty());
+        every.setMaxLength(2);
+        every.setValue(Integer.toString(info.customEvery));
+        every.setResponder(text -> parseInt(text, newValue -> info.customEvery = Mth.clamp(newValue, 1, 20)));
+        add(range);
+        add(every);
+        cursorY += FIELD_H + GAP;
+    }
+
+    void buildSound(Sound block) {
+        Font font = screen.font();
+        Theme theme = Theme.get();
+        caption("npc_assembler.editor.sound_id");
+        int chooseW = 50;
+        EditBox id = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 3 - chooseW, FIELD_H, Component.empty());
+        id.setMaxLength(200);
+        id.setValue(block.sound);
+        id.setCursorPosition(0);
+        id.setHighlightPos(0);
+        Predicate<String> known = text -> {
+            ResourceLocation key = ResourceLocation.tryParse(text.trim().toLowerCase(Locale.ROOT));
+            return key != null && Minecraft.getInstance().getSoundManager().getAvailableSounds().contains(key);
+        };
+        id.setTextColor(known.test(block.sound) ? theme.fieldText : theme.colorWarning);
+        id.setResponder(text -> {
+            block.sound = text.trim();
+            id.setTextColor(known.test(text) ? theme.fieldText : theme.colorWarning);
+            screen.markEdited();
+        });
+        add(id);
+        add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openSoundPicker(picked -> {
+            screen.pushUndo();
+            block.sound = picked.getNamespace().equals("minecraft") ? picked.getPath() : picked.toString();
+            screen.markEdited();
+        })));
+        cursorY += FIELD_H + GAP;
+
+        int half = (WIDTH - PAD * 3) / 2;
+        labels.add(new Label(Component.translatable("npc_assembler.editor.sound_volume"), x + PAD, cursorY, theme.panelText));
+        labels.add(new Label(Component.translatable("npc_assembler.editor.sound_pitch"), x + PAD * 2 + half, cursorY, theme.panelText));
+        cursorY += 12;
+        EditBox volume = new EditorSkin.Field(font, x + PAD, cursorY, half, FIELD_H, Component.empty());
+        volume.setMaxLength(5);
+        volume.setValue(formatSpeed(block.volume));
+        volume.setResponder(text -> parseFloat(text, newValue -> block.volume = Sound.clampVolume(newValue)));
+        EditBox pitch = new EditorSkin.Field(font, x + PAD * 2 + half, cursorY, half, FIELD_H, Component.empty());
+        pitch.setMaxLength(5);
+        pitch.setValue(formatSpeed(block.pitch));
+        pitch.setResponder(text -> parseFloat(text, newValue -> block.pitch = Sound.clampPitch(newValue)));
+        add(volume);
+        add(pitch);
+        cursorY += FIELD_H + GAP;
+
+        caption("npc_assembler.editor.sound_heard_by");
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.empty(),
+                List.of(Sound.Target.values()), block.target, text -> Component.translatable(text.translationKey()), newValue -> {
+            block.target = newValue;
+            screen.markEdited();
+        }));
+        cursorY += FIELD_H + 2 + GAP;
+        add(new EditorSkin.SkinnedButton("button", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_preview"),
+                text -> SoundPickerScreen.preview(block.sound, block.volume, block.pitch)));
+        cursorY += FIELD_H + 2 + GAP;
+    }
+
+    private void parseFloat(String text, Consumer<Float> setter) {
+        try {
+            setter.accept(Float.parseFloat(text.trim().replace(',', '.')));
+            screen.markEdited();
+        } catch (NumberFormatException ignored) {
+            // wait for a valid number
+        }
+    }
+
+    // Toggles relative positions, converting Walk positions so they keep pointing at the same blocks.
+    private void setRelative(NpcInfo info, boolean relative) {
+        if (relative == info.relative) {
+            return;
+        }
+        if (!info.hasHome) {
+            Entity entity = screen.npcEntity();
+            BlockPos pos = entity != null ? entity.blockPosition() : Minecraft.getInstance().player.blockPosition();
+            info.setHome(pos.getX(), pos.getY(), pos.getZ());
+        }
+        int sign = relative ? -1 : 1;
+        screen.program().forEachBlock(block -> {
+            if (block instanceof Walk walk) {
+                walk.x += sign * info.homeX;
+                walk.y += sign * info.homeY;
+                walk.z += sign * info.homeZ;
+            }
+        });
+        info.relative = relative;
+        screen.rebuildInspector();
+    }
+
+    static BlockPos walkPosition(NpcProgram program, BlockPos here) {
+        NpcInfo info = program.info;
+        return info.relative && info.hasHome ? here.offset(-info.homeX, -info.homeY, -info.homeZ) : here;
+    }
+
+    void buildWalk(Walk walk) {
+        Font font = screen.font();
+        category("npc_assembler.editor.category.destination");
+        caption(screen.program().info.relative ? "npc_assembler.editor.walk_offset" : "npc_assembler.editor.walk_position");
+        int third = (WIDTH - PAD * 4) / 3;
+        EditBox[] fields = new EditBox[3];
+        int[] values = {walk.x, walk.y, walk.z};
+        for (int i = 0; i < 3; i++) {
+            int axis = i;
+            fields[i] = new EditorSkin.Field(font, x + PAD + (third + PAD) * i, cursorY, third, FIELD_H, Component.empty());
+            fields[i].setMaxLength(9);
+            fields[i].setValue(Integer.toString(values[i]));
+            fields[i].setResponder(text -> parseInt(text, newValue -> {
+                switch (axis) {
+                    case 0 -> walk.x = newValue;
+                    case 1 -> walk.y = newValue;
+                    default -> walk.z = newValue;
+                }
+            }));
+            add(fields[i]);
+        }
+        cursorY += FIELD_H + GAP;
+        add(new EditorSkin.SkinnedButton("button", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.walk_here"), text -> {
+            var player = Minecraft.getInstance().player;
+            if (player == null) {
+                return;
+            }
+            screen.pushUndo();
+            BlockPos here = walkPosition(screen.program(), player.blockPosition());
+            walk.x = here.getX();
+            walk.y = here.getY();
+            walk.z = here.getZ();
+            screen.markEdited();
+            screen.rebuildInspector();
+        }));
+        cursorY += FIELD_H + 2 + GAP;
+        category("npc_assembler.editor.category.options");
+        toggle("npc_assembler.editor.walk_teleport", walk.teleport, text -> {
+            walk.teleport = text;
+            screen.rebuildInspector();
+        });
+        if (!walk.teleport) {
+            caption("npc_assembler.editor.walk_speed");
+            EditBox speed = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H, Component.empty());
+            speed.setMaxLength(5);
+            speed.setValue(formatSpeed(walk.speed));
+            speed.setResponder(text -> {
+                try {
+                    walk.speed = Walk.clampSpeed(Double.parseDouble(text.trim().replace(',', '.')));
+                    screen.markEdited();
+                } catch (NumberFormatException ignored) {
+                    // wait for a valid number
+                }
+            });
+            add(speed);
+            cursorY += FIELD_H + GAP;
+        }
+        toggle("npc_assembler.editor.walk_follow", walk.followPlayer, value -> walk.followPlayer = value);
+        if (!walk.teleport) {
+            toggle("npc_assembler.editor.walk_wait", walk.waitArrival, value -> walk.waitArrival = value);
+        }
+        toggle("npc_assembler.editor.walk_return", walk.returnAfter, value -> walk.returnAfter = value);
+    }
+
+    private static String formatSpeed(double speed) {
+        double rounded = Math.round(speed * 100) / 100.0;
+        return rounded == Math.rint(rounded) ? Integer.toString((int) rounded) : Double.toString(rounded);
+    }
+
+    void buildGoto(Goto jump) {
+        List<Dialog> dialogs = screen.program().dialogs();
+        if (dialogs.isEmpty()) {
+            label(Component.translatable("npc_assembler.editor.goto_none"), Theme.get().colorWarning);
+            return;
+        }
+        List<String> ids = new ArrayList<>();
+        for (Dialog dialog : dialogs) {
+            ids.add(dialog.id);
+        }
+        String initial = ids.contains(jump.target) ? jump.target : ids.get(0);
+        if (!initial.equals(jump.target)) {
+            jump.target = initial;
+            screen.markEdited();
+        }
+        caption("npc_assembler.editor.goto_target");
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.empty(), ids, initial, id ->
+                Component.literal(BlockPainter.findDialog(screen.program(), id).map(Dialog::displayName).orElse(id)), newValue -> {
+            jump.target = newValue;
+            screen.markEdited();
+        }));
+        cursorY += FIELD_H + 2 + GAP;
+        labels.add(new Label(Component.translatable("npc_assembler.editor.goto_help"), x + PAD, cursorY,
+                Theme.get().panelText));
+        cursorY += 12;
+    }
+
+    @Override
+    public Font font() {
+        return screen.font();
+    }
+
+    @Override
+    public int left() {
+        return x + PAD;
+    }
+
+    @Override
+    public int contentWidth() {
+        return WIDTH - PAD * 2;
+    }
+
+    @Override
+    public int cursorY() {
+        return cursorY;
+    }
+
+    @Override
+    public void space(int pixels) {
+        cursorY += pixels;
+    }
+
+    @Override
+    public void label(Component text) {
+        wrapped(text, Theme.get().panelText);
+    }
+
+    @Override
+    public void warning(Component text) {
+        wrapped(text, Theme.get().colorWarning);
+    }
+
+    private void wrapped(Component text, int color) {
+        for (FormattedCharSequence line : screen.font().split(text, WIDTH - PAD * 2)) {
+            int ly = cursorY;
+            swatch = swatch.andThen(graphics -> graphics.drawString(screen.font(), line, x + PAD, ly, color, false));
+            cursorY += 10;
+        }
+        cursorY += 2;
+    }
+
+    @Override
+    public EditBox textField(String key, String value, int maxLength, Consumer<String> setter) {
+        return field(key, value, maxLength, newValue -> {
+            setter.accept(newValue);
+            screen.markEdited();
+        }).withVariables(VariableCompleter.NAMES);
+    }
+
+    @Override
+    public EditBox displayTextField(String key, String value, int maxLength, Consumer<String> setter) {
+        EditBox box = field(key, value, maxLength, WIDTH - PAD * 2 - 20, newValue -> {
+            setter.accept(newValue);
+            screen.markEdited();
+        }).withVariables(VariableCompleter.NAMES);
+        add(new EditorSkin.IconButton("pen", x + WIDTH - PAD - 16, box.getY(), 16,
+                Component.translatable("npc_assembler.editor.open_text_editor"), button -> openTextEditor(box.getValue(), maxLength, setter)));
+        return box;
+    }
+
+    @Override
+    public EditBox intField(String key, int value, IntConsumer setter) {
+        return field(key, Integer.toString(value), 11, text -> parseInt(text, setter::accept));
+    }
+
+    @Override
+    public EditBox numberField(String key, double value, DoubleConsumer setter) {
+        return field(key, formatSpeed(value), 12, text -> parseFloat(text, setter::accept));
+    }
+
+    private EditorSkin.Field field(String key, String value, int maxLength, Consumer<String> responder) {
+        return field(key, value, maxLength, WIDTH - PAD * 2, responder);
+    }
+
+    private EditorSkin.Field field(String key, String value, int maxLength, int width, Consumer<String> responder) {
+        if (key != null) {
+            caption(key);
+        }
+        EditorSkin.Field box = new EditorSkin.Field(screen.font(), x + PAD, cursorY, width, FIELD_H,
+                key != null ? Component.translatable(key) : Component.empty());
+        box.setMaxLength(maxLength);
+        box.setValue(value);
+        box.setCursorPosition(0);
+        box.setHighlightPos(0);
+        box.setResponder(responder);
+        add(box);
+        cursorY += FIELD_H + GAP;
+        return box;
+    }
+
+    @Override
+    public void itemField(String key, ItemSpec item) {
+        if (key != null) {
+            caption(key);
+        }
+        Font font = screen.font();
+        int countW = 40;
+        int rowY = cursorY;
+        int fieldX = x + PAD + 22;
+        int fieldW = WIDTH - PAD * 2 - 22 - 4 - countW;
+        HolderLookup.Provider registries = screen.registries();
+        ItemStack[] shown = {item.stack(registries)};
+        EditorSkin.Field box = new EditorSkin.Field(font, fieldX, rowY, fieldW, FIELD_H, Component.translatable("npc_assembler.editor.item_id"));
+        box.setMaxLength(100);
+        box.setValue(item.id);
+        box.setCursorPosition(0);
+        box.setHighlightPos(0);
+        Runnable recolor = () -> {
+            Theme theme = Theme.get();
+            if (item.data != null) {
+                box.setTextColor(theme.fieldTextCustom);
+            } else if (Trade.item(item.id).isPresent()) {
+                box.setTextColor(theme.fieldText);
+            } else {
+                box.setTextColor(theme.colorWarning);
+            }
+        };
+        recolor.run();
+        box.setResponder(newValue -> {
+            item.setId(newValue.trim());
+            shown[0] = item.stack(registries);
+            recolor.run();
+            screen.markEdited();
+        });
+        add(box);
+        EditBox amount = new EditorSkin.Field(font, x + WIDTH - PAD - countW, rowY, countW, FIELD_H,
+                Component.translatable("npc_assembler.editor.trade_count_field"));
+        amount.setMaxLength(4);
+        amount.setValue(Integer.toString(item.count));
+        amount.setResponder(text -> parseInt(text, newValue -> item.count = ItemSpec.clampCount(newValue)));
+        add(amount);
+        add(new EditorSkin.ItemSlot(x + PAD, rowY - 1, Component.translatable("npc_assembler.editor.trade_pick"),
+                () -> shown[0].isEmpty() && !item.id.isBlank() ? new ItemStack(Items.BARRIER) : shown[0],
+                () -> screen.openItemPicker(picked -> {
+                    screen.pushUndo();
+                    boolean fromInventory = ItemPickerScreen.lastPickFromInventory;
+                    item.data = null;
+                    item.setId(ItemData.itemId(picked));
+                    if (ItemData.isCustom(picked)) {
+                        item.data = ItemData.save(picked.copyWithCount(1), registries).orElse(null);
+                    }
+                    if (fromInventory) {
+                        item.count = ItemSpec.clampCount(picked.getCount());
+                    }
+                    screen.markEdited();
+                })));
+        cursorY += FIELD_H + 2 + GAP;
+    }
+
+    @Override
+    public <T> EditorSkin.Choice<T> choice(String key, List<T> values, T text, Function<T, Component> name,
+                                           Consumer<T> setter) {
+        if (key != null) {
+            caption(key);
+        }
+        EditorSkin.Choice<T> button = add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.empty(),
+                values, text, name, newValue -> {
+            setter.accept(newValue);
+            screen.markEdited();
+        }));
+        cursorY += FIELD_H + 2 + GAP;
+        return button;
+    }
+
+    @Override
+    public Button button(Component text, Runnable action) {
+        Button button = add(new EditorSkin.SkinnedButton("button", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, text, pressed -> action.run()));
+        cursorY += FIELD_H + 2 + GAP;
+        return button;
+    }
+
+    @Override
+    public <W extends AbstractWidget> W widget(W widget, int height) {
+        add(widget);
+        cursorY += height;
+        return widget;
+    }
+
+    @Override
+    public void draw(Consumer<GuiGraphics> drawer) {
+        swatch = swatch.andThen(drawer);
+    }
+
+    @Override
+    public void beforeChange() {
+        screen.pushUndo();
+    }
+
+    @Override
+    public void changed() {
+        screen.markEdited();
+    }
+
+    @Override
+    public void rebuild() {
+        screen.rebuildInspector();
+    }
+
+    @Override
+    public NpcProgram program() {
+        return screen.program();
+    }
+
+    @Override
+    public void chooseItem(Consumer<ItemStack> onPick) {
+        screen.openItemPicker(onPick);
+    }
+
+    @Override
+    public void chooseSound(Consumer<ResourceLocation> onPick) {
+        screen.openSoundPicker(onPick);
+    }
+
+    @Override
+    public void chooseParticle(Consumer<ResourceLocation> onPick) {
+        screen.openParticlePicker(onPick);
+    }
+
+    private void label(Component text, int color) {
+        labels.add(new Label(text, x + PAD, cursorY, color));
+        cursorY += 12;
+    }
+
+    @Override
+    public void toggle(String key, boolean text, Consumer<Boolean> setter) {
+        add(new EditorSkin.Toggle(x + PAD, cursorY, WIDTH - PAD * 2, Component.translatable(key), text, newValue -> {
+            setter.accept(newValue);
+            screen.markEdited();
+        }));
+        cursorY += EditorSkin.Toggle.HEIGHT + 2;
+    }
+
+    @Override
+    public void category(String key) {
+        if (cursorY != contentTop) {
+            cursorY += 4 + CATEGORY_MARGIN;
+        }
+        Component text = Component.translatable(key).withStyle(ChatFormatting.BOLD);
+        int ty = cursorY;
+        labels.add(new Label(text, x + PAD, ty, Theme.get().panelText));
+        int lineX = x + PAD + screen.font().width(text) + 4;
+        swatch = swatch.andThen(graphics -> graphics.fill(lineX, ty + 4, x + WIDTH - PAD, ty + 5, Theme.get().panelText));
+        cursorY += 14;
+    }
+
+    @Override
+    public void caption(String key) {
+        labels.add(new Label(Component.translatable(key), x + PAD, cursorY, Theme.get().panelText));
+        cursorY += 11;
+    }
+
+    private void text(String key, String text, int max, Consumer<String> setter) {
+        caption(key);
+        EditBox box = new EditorSkin.Field(screen.font(), x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H, Component.translatable(key));
+        box.setMaxLength(max);
+        box.setValue(text);
+        box.setResponder(newValue -> {
+            setter.accept(newValue);
+            screen.markEdited();
+        });
+        add(box);
+        cursorY += FIELD_H + GAP;
+    }
+
+    private void number(String key, int value, Consumer<Integer> setter) {
+        caption(key);
+        EditBox box = new EditorSkin.Field(screen.font(), x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H, Component.translatable(key));
+        box.setMaxLength(6);
+        box.setValue(Integer.toString(value));
+        box.setResponder(text -> parseInt(text, setter));
+        add(box);
+        cursorY += FIELD_H + GAP;
+    }
+
+    private void parseInt(String text, Consumer<Integer> setter) {
+        try {
+            setter.accept(Integer.parseInt(text.trim()));
+            screen.markEdited();
+        } catch (NumberFormatException ignored) {
+            // wait for a valid number
+        }
+    }
+
+    private Button small(int bx, String icon, String nameKey, boolean active, Runnable action) {
+        Button button = new EditorSkin.IconButton(icon, bx, cursorY, 16, Component.translatable(nameKey), text -> {
+            action.run();
+            screen.markEdited();
+            screen.rebuildInspector();
+        });
+        button.active = active;
+        return button;
+    }
+
+    private Button pen(int bx, Supplier<String> text, int characterLimit, Consumer<String> onSave) {
+        return new EditorSkin.IconButton("pen", bx, cursorY, 16, Component.translatable("npc_assembler.editor.open_text_editor"),
+                button -> openTextEditor(text.get(), characterLimit, onSave));
+    }
+
+    private void openTextEditor(String text, int characterLimit, Consumer<String> onSave) {
+        Minecraft.getInstance().setScreen(new TextEditorScreen(screen, text, characterLimit, onSave));
+    }
+
+    <W extends AbstractWidget> W add(W widget) {
+        widgets.add(widget);
+        screen.addPanelWidget(widget);
+        return widget;
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Mth.clamp(value, min, max);
+    }
+}

@@ -1,0 +1,245 @@
+package net.to0pa.npc_assembler.impl.server;
+
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.to0pa.npc_assembler.api.NpcProgram;
+import net.to0pa.npc_assembler.impl.backport.mannequin.Mannequin;
+import net.to0pa.npc_assembler.impl.block.Equipment;
+import net.to0pa.npc_assembler.impl.block.Unknown;
+import net.to0pa.npc_assembler.impl.item.NpcWandItem;
+import net.to0pa.npc_assembler.impl.network.PacketDistributor;
+import net.to0pa.npc_assembler.impl.network.clientbound.ClientboundOpenEditor;
+import net.to0pa.npc_assembler.impl.network.clientbound.ClientboundSyncSoundPacks;
+import net.to0pa.npc_assembler.impl.network.clientbound.ClientboundSyncThemes;
+import net.to0pa.npc_assembler.impl.npc.MannequinSettings;
+import net.to0pa.npc_assembler.impl.npc.NpcHolder;
+import net.to0pa.npc_assembler.impl.theme.Themes;
+import org.jetbrains.annotations.ApiStatus;
+
+import java.util.*;
+
+// One dialog session per player. In memory only, ends on logout, death, dimension change or server stop.
+@ApiStatus.Internal
+public final class DialogManager {
+    public static final int CHAT_COOLDOWN_TICKS = 20;
+
+    private static final Map<UUID, DialogSession> SESSIONS = new HashMap<>();
+    private static final Map<Entity, ServerPlayer> TALKING = new IdentityHashMap<>();
+    private static final Map<UUID, Map<UUID, Long>> COOLDOWNS = new HashMap<>();
+    private static final Map<UUID, Long> CHAT_COOLDOWNS = new HashMap<>();
+
+    private DialogManager() {}
+
+    // Called by every loader on entity right-click, both sides. True when the click was handled.
+    public static boolean onInteractEntity(Player player, Level level, InteractionHand hand, Entity target) {
+        if (player.isSpectator() || target instanceof Player) {
+            return false;
+        }
+        ItemStack held = player.getMainHandItem();
+        if (held.getItem() instanceof NpcWandItem) {
+            // the server checks the player may use the wand, and for Move / Copy that the clicked entity is an NPC
+            if (hand == InteractionHand.MAIN_HAND && !level.isClientSide && player instanceof ServerPlayer serverPlayer) {
+                switch (NpcWandItem.mode(held)) {
+                    case EDIT -> openEditor(serverPlayer, target);
+                    case MOVE, COPY -> NpcWandItem.pickNpc(serverPlayer, held, target);
+                    case REMOVE -> removeEntity(serverPlayer, target);
+                }
+            }
+            return true;
+        }
+        // The client does not know which entities are NPCs. The server decides.
+        if (level.isClientSide || !NpcHolder.isNpc(target)) {
+            return false;
+        }
+        if (hand == InteractionHand.MAIN_HAND && player instanceof ServerPlayer serverPlayer) {
+            tryStart(serverPlayer, target);
+        }
+        return true; // also block the off hand, so the NPC never gets its normal interaction
+    }
+
+    private static void removeEntity(ServerPlayer player, Entity target) {
+        if (!player.canUseGameMasterBlocks()) {
+            player.displayClientMessage(Component.translatable("npc_assembler.message.no_permission"), true);
+            return;
+        }
+        Component name = target.getName();
+        // discard() removes the entity outright, so it works even on invulnerable NPCs
+        target.discard();
+        player.displayClientMessage(Component.translatable("npc_assembler.message.entity_removed", name), true);
+    }
+
+    private static void openEditor(ServerPlayer player, Entity target) {
+        if (!player.canUseGameMasterBlocks()) {
+            player.displayClientMessage(Component.translatable("npc_assembler.message.no_permission"), true);
+            return;
+        }
+        NpcProgram program = NpcHolder.get(target)
+                .map(NpcProgram::copy)
+                .orElseGet(() -> {
+                    NpcProgram created = NpcProgram.createDefault();
+                    created.info.name = target.getName().getString();
+                    return created;
+                });
+        if (!program.info.hasHome) {
+            // where it stands now, until changed in the editor
+            program.info.setHome(target.getBlockX(), target.getBlockY(), target.getBlockZ());
+        }
+        if (!program.info.hasEquipment && target instanceof LivingEntity living) {
+            // what it wears now, until changed in the editor
+            program.info.equipment = Equipment.of(living);
+            program.info.hasEquipment = true;
+        }
+        if (!program.info.hasMannequin && target instanceof Mannequin mannequin) {
+            // its skin and pose now, until changed in the editor
+            MannequinSettings.fill(mannequin, program.info);
+        }
+        Set<String> unknownOnServer = new TreeSet<>();
+        program.forEachBlock(block -> {
+            if (block instanceof Unknown unknown) {
+                unknownOnServer.add(unknown.type());
+            }
+        });
+        PacketDistributor.sendToPlayer(player, new ClientboundSyncSoundPacks(SoundPacks.all()));
+        PacketDistributor.sendToPlayer(player, new ClientboundSyncThemes(Themes.all()));
+        PacketDistributor.sendToPlayer(player, new ClientboundOpenEditor(target.getId(), program,
+                NpcTemplates.list(), List.copyOf(unknownOnServer)));
+    }
+
+    private static void tryStart(ServerPlayer player, Entity npc) {
+        if (SESSIONS.containsKey(player.getUUID())) {
+            return;
+        }
+        long now = player.level().getGameTime();
+        if (now < CHAT_COOLDOWNS.getOrDefault(player.getUUID(), 0L)) {
+            return;
+        }
+        Long readyAt = COOLDOWNS.getOrDefault(player.getUUID(), Map.of()).get(npc.getUUID());
+        if (readyAt != null && now < readyAt) {
+            return;
+        }
+        NpcHolder.get(npc).ifPresent(program -> start(player, program, npc));
+    }
+
+    static void start(ServerPlayer player, NpcProgram program, Entity npc) {
+        begin(player, new DialogSession(player, program.copy(), npc, false));
+    }
+
+    static void startTest(ServerPlayer player, NpcProgram program, Entity npc) {
+        begin(player, new DialogSession(player, program.copy(), npc, true));
+    }
+
+    private static void begin(ServerPlayer player, DialogSession session) {
+        endSilently(player);
+        PacketDistributor.sendToPlayer(player, new ClientboundSyncSoundPacks(SoundPacks.all()));
+        PacketDistributor.sendToPlayer(player, new ClientboundSyncThemes(Themes.all()));
+        SESSIONS.put(player.getUUID(), session);
+        if (session.npc() != null) {
+            TALKING.put(session.npc(), player);
+        }
+        session.begin();
+    }
+
+    static boolean startWith(ServerPlayer player, Entity npc) {
+        Optional<NpcProgram> program = NpcHolder.get(npc);
+        if (program.isEmpty()) {
+            return false;
+        }
+        start(player, program.get(), npc);
+        return true;
+    }
+
+    public static void choose(ServerPlayer player, int sequence, int answer) {
+        DialogSession session = SESSIONS.get(player.getUUID());
+        if (session != null) {
+            session.choose(sequence, answer);
+        }
+    }
+
+    public static void exit(ServerPlayer player, int sequence) {
+        DialogSession session = SESSIONS.get(player.getUUID());
+        if (session != null) {
+            session.exit(sequence);
+        }
+    }
+
+    public static Optional<Player> talkingTo(LivingEntity npc) {
+        return TALKING.isEmpty() ? Optional.empty() : Optional.ofNullable(TALKING.get(npc));
+    }
+
+    public static void end(ServerPlayer player) {
+        DialogSession session = SESSIONS.remove(player.getUUID());
+        if (session != null) {
+            session.finish();
+        }
+    }
+
+    public static void endSilently(ServerPlayer player) {
+        DialogSession session = SESSIONS.remove(player.getUUID());
+        if (session != null) {
+            session.finishSilently();
+        }
+    }
+
+    static void onSessionFinished(DialogSession session) {
+        SESSIONS.remove(session.playerId(), session);
+        if (session.npc() != null && TALKING.remove(session.npc(), session.player())) {
+            // another player may still be talking to the same NPC
+            for (DialogSession other : SESSIONS.values()) {
+                if (other.npc() == session.npc()) {
+                    TALKING.put(other.npc(), other.player());
+                    break;
+                }
+            }
+        }
+        if (session.isTest()) {
+            return;
+        }
+        CHAT_COOLDOWNS.put(session.playerId(), session.gameTime() + CHAT_COOLDOWN_TICKS);
+        if (session.npc() != null && session.cooldownTicks() > 0) {
+            COOLDOWNS.computeIfAbsent(session.playerId(), value -> new HashMap<>())
+                    .put(session.npc().getUUID(), session.gameTime() + session.cooldownTicks());
+        }
+    }
+
+    public static void tick(MinecraftServer server) {
+        NpcWalks.tick(server);
+        if (SESSIONS.isEmpty()) {
+            return;
+        }
+        for (DialogSession session : SESSIONS.values().toArray(new DialogSession[0])) {
+            ServerPlayer player = server.getPlayerList().getPlayer(session.playerId());
+            if (player == null) {
+                SESSIONS.remove(session.playerId());
+                session.finishSilently();
+            } else if (!player.isAlive() || player.level() != session.level()
+                    || (session.npc() != null && session.npc().isRemoved())) {
+                end(player);
+            } else {
+                session.tick();
+            }
+        }
+    }
+
+    public static void onLogout(ServerPlayer player) {
+        ServerPacketHandler.forget(player);
+        endSilently(player); // also walks the NPC back when its Walk to block asked for it
+        COOLDOWNS.remove(player.getUUID());
+        CHAT_COOLDOWNS.remove(player.getUUID());
+    }
+
+    public static void clear() {
+        NpcWalks.clear();
+        SESSIONS.clear();
+        TALKING.clear();
+        ServerPacketHandler.clearUploads();
+        COOLDOWNS.clear();
+        CHAT_COOLDOWNS.clear();
+    }
+}

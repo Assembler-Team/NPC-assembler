@@ -1,0 +1,358 @@
+package net.to0pa.npc_assembler.client.impl.editor;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.to0pa.npc_assembler.NpcAssembler;
+import net.to0pa.npc_assembler.api.BlockKind;
+import net.to0pa.npc_assembler.api.NpcProgram;
+import net.to0pa.npc_assembler.client.api.BlockEditor;
+import net.to0pa.npc_assembler.client.api.BlockEditors;
+import net.to0pa.npc_assembler.client.api.BlockPanel;
+import net.to0pa.npc_assembler.impl.block.*;
+import org.jetbrains.annotations.ApiStatus;
+
+import java.util.List;
+
+@ApiStatus.Internal
+public final class BuiltinEditors {
+    private static boolean done;
+
+    private BuiltinEditors() {}
+
+    public static synchronized void init() {
+        if (done) {
+            return;
+        }
+        done = true;
+        BlockEditors.register(BlockKinds.DIALOG, new BlockEditor<Dialog>() {
+            @Override
+            public String summary(Dialog dialog, NpcProgram program) {
+                String text = dialog.displayName();
+                return dialog.pages.size() > 1 ? text + " (" + dialog.pages.size() + ")" : text;
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Dialog block) {
+                ((Inspector) panel).buildDialog(block);
+            }
+        });
+        BlockEditors.register(BlockKinds.COMMAND, new BlockEditor<Command>() {
+            @Override
+            public String summary(Command command, NpcProgram program) {
+                String first = command.commands.isEmpty() ? "" : command.commands.get(0);
+                return command.commands.size() > 1 ? first + " +" + (command.commands.size() - 1) : first;
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Command block) {
+                ((Inspector) panel).buildCommand(block);
+            }
+        });
+        BlockEditors.register(BlockKinds.TRADE, new BlockEditor<Trade>() {
+            @Override
+            public String summary(Trade trade, NpcProgram program) {
+                int tradeCount = trade.trades.size();
+                return Component.translatable(tradeCount == 1 ? "npc_assembler.editor.trade_count_one" : "npc_assembler.editor.trade_count", tradeCount).getString();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Trade block) {
+                ((Inspector) panel).buildTrade(block);
+            }
+        });
+        BlockEditors.register(BlockKinds.PARTICLE, new BlockEditor<Particle>() {
+            @Override
+            public String summary(Particle particles, NpcProgram program) {
+                return particles.amount + " " + shortId(particles.particle);
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Particle block) {
+                ((Inspector) panel).buildParticles(block);
+            }
+        });
+        BlockEditors.register(BlockKinds.SOUND, new BlockEditor<Sound>() {
+            @Override
+            public String summary(Sound sound, NpcProgram program) {
+                return shortId(sound.sound);
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Sound block) {
+                ((Inspector) panel).buildSound(block);
+            }
+        });
+        // Wait and End use only the public panel methods, as an example for addons
+        BlockEditors.register(BlockKinds.WAIT, new BlockEditor<Wait>() {
+            @Override
+            public String summary(Wait wait, NpcProgram program) {
+                String key;
+                if (wait.unit == Wait.Unit.SECONDS) {
+                    key = "npc_assembler.editor.wait_summary_seconds";
+                } else {
+                    key = "npc_assembler.editor.wait_summary_ticks";
+                }
+                return Component.translatable(key, wait.amount).getString();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Wait wait) {
+                panel.intField("npc_assembler.editor.wait_time", wait.amount, value -> wait.amount = Wait.clampAmount(value));
+                panel.choice("npc_assembler.editor.wait_unit", List.of(Wait.Unit.values()), wait.unit,
+                        value -> Component.translatable(value.translationKey()), value -> wait.unit = value);
+                panel.toggle("npc_assembler.editor.wait_focus", wait.keepFocus, value -> wait.keepFocus = value);
+            }
+        });
+        BlockEditors.register(BlockKinds.WALK, new BlockEditor<Walk>() {
+            @Override
+            public String summary(Walk walk, NpcProgram program) {
+                String prefix = program.info.relative ? "~" : "";
+                return prefix + walk.x + " " + prefix + walk.y + " " + prefix + walk.z;
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Walk block) {
+                ((Inspector) panel).buildWalk(block);
+            }
+
+            @Override
+            public void onCreated(Walk walk) {
+                var player = Minecraft.getInstance().player;
+                if (player != null) {
+                    BlockPos here = player.blockPosition();
+                    if (Minecraft.getInstance().screen instanceof EditorScreen editor) {
+                        here = Inspector.walkPosition(editor.program(), here);
+                    }
+                    walk.x = here.getX();
+                    walk.y = here.getY();
+                    walk.z = here.getZ();
+                }
+            }
+        });
+        BlockEditors.register(BlockKinds.GOTO, new BlockEditor<Goto>() {
+            @Override
+            public String summary(Goto jump, NpcProgram program) {
+                return BlockPainter.findDialog(program, jump.target)
+                        .map(Dialog::displayName)
+                        .orElseGet(() -> Component.translatable("npc_assembler.editor.goto_missing").getString());
+            }
+
+            @Override
+            public boolean warning(Goto jump, NpcProgram program) {
+                return BlockPainter.findDialog(program, jump.target).isEmpty();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Goto block) {
+                ((Inspector) panel).buildGoto(block);
+            }
+        });
+        BlockEditors.register(BlockKinds.ITEM_REQUEST, new BlockEditor<ItemRequest>() {
+            @Override
+            public String summary(ItemRequest block, NpcProgram program) {
+                return block.item.count + " " + shortId(block.item.id);
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, ItemRequest block) {
+                panel.category("npc_assembler.editor.category.items");
+                panel.itemField("npc_assembler.editor.request_item", block.item);
+                panel.toggle("npc_assembler.editor.request_consume", block.consume, value -> {
+                    block.consume = value;
+                    panel.rebuild();
+                });
+                if (block.consume) {
+                    panel.displayTextField("npc_assembler.editor.request_confirm", block.confirmText, 200, value -> block.confirmText = value);
+                    panel.displayTextField("npc_assembler.editor.request_yes", block.confirmYes, 60, value -> block.confirmYes = value);
+                    panel.displayTextField("npc_assembler.editor.request_no", block.confirmNo, 60, value -> block.confirmNo = value);
+                }
+                limitRows(panel, block.limit);
+            }
+        });
+        BlockEditors.register(BlockKinds.REWARD, new BlockEditor<Reward>() {
+            @Override
+            public String summary(Reward block, NpcProgram program) {
+                return block.item.count + " " + shortId(block.item.id);
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, Reward block) {
+                panel.category("npc_assembler.editor.category.items");
+                panel.itemField("npc_assembler.editor.reward_item", block.item);
+                limitRows(panel, block.limit);
+            }
+        });
+        BlockEditors.register(BlockKinds.EDIT_EQUIPMENT, new BlockEditor<EditEquipment>() {
+            @Override
+            public ResourceLocation texture(BlockKind kind) {
+                return NpcAssembler.id("textures/gui/editor/block_equipment.png");
+            }
+
+            @Override
+            public String summary(EditEquipment block, NpcProgram program) {
+                return block.equipment.firstItem()
+                        .map(item -> {
+                            int others = block.equipment.itemCount() - 1;
+                            return others > 0 ? shortId(item.id) + " +" + others : shortId(item.id);
+                        })
+                        .orElseGet(() -> Component.translatable("npc_assembler.editor.equipment_none").getString());
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, EditEquipment block) {
+                panel.button(Component.translatable("npc_assembler.editor.equipment_reset"), () -> {
+                    panel.beforeChange();
+                    block.equipment.copyFrom(panel.program().info.equipment);
+                    panel.changed();
+                    panel.rebuild();
+                });
+                panel.toggle("npc_assembler.editor.equipment_restore", block.restoreAtEnd, value -> block.restoreAtEnd = value);
+                panel.category("npc_assembler.editor.category.equipment");
+                equipmentRows(panel, block.equipment);
+            }
+
+            @Override
+            public void onCreated(EditEquipment block) {
+                // starts as the NPC's defaults, so only the slots to change need editing
+                if (Minecraft.getInstance().screen instanceof EditorScreen editor) {
+                    block.equipment.copyFrom(editor.program().info.equipment);
+                }
+            }
+        });
+        BlockEditors.register(BlockKinds.EDIT_DATA, new BlockEditor<EditData>() {
+            @Override
+            public ResourceLocation texture(BlockKind kind) {
+                return NpcAssembler.id("textures/gui/editor/block_nbt.png");
+            }
+
+            @Override
+            public String summary(EditData block, NpcProgram program) {
+                if (block.mode == EditData.Mode.MERGE) {
+                    return block.data;
+                }
+                String operation = Component.translatable(block.operation.translationKey()).getString();
+                if (block.operation.needsValue()) {
+                    return operation + " " + block.path + " " + block.data;
+                }
+                return operation + " " + block.path;
+            }
+
+            @Override
+            public boolean warning(EditData block, NpcProgram program) {
+                return !block.isValid();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, EditData block) {
+                panel.choice("npc_assembler.editor.edit_data_mode", List.of(EditData.Mode.values()), block.mode,
+                        value -> Component.translatable(value.translationKey()), value -> {
+                            block.mode = value;
+                            panel.rebuild();
+                        });
+                if (block.mode == EditData.Mode.MERGE) {
+                    panel.label(Component.translatable("npc_assembler.editor.edit_data_merge_help"));
+                    panel.textField("npc_assembler.editor.edit_data_field", block.data, EditData.MAX_LENGTH, value -> block.data = value);
+                } else {
+                    panel.label(Component.translatable("npc_assembler.editor.edit_data_modify_help"));
+                    panel.textField("npc_assembler.editor.edit_data_path", block.path, EditData.MAX_PATH_LENGTH, value -> block.path = value);
+                    panel.choice("npc_assembler.editor.edit_data_operation", List.of(EditData.Operation.values()), block.operation,
+                            value -> Component.translatable(value.translationKey()), value -> {
+                                block.operation = value;
+                                panel.rebuild();
+                            });
+                    if (block.operation == EditData.Operation.INSERT) {
+                        panel.intField("npc_assembler.editor.edit_data_index", block.index, value -> block.index = value);
+                    }
+                    if (block.operation.needsValue()) {
+                        panel.textField("npc_assembler.editor.edit_data_value", block.data, EditData.MAX_LENGTH, value -> block.data = value);
+                    }
+                }
+                if (!block.isValid()) {
+                    String key;
+                    if (block.mode == EditData.Mode.MERGE) {
+                        key = "npc_assembler.editor.edit_data_invalid";
+                    } else {
+                        key = "npc_assembler.editor.edit_data_invalid_modify";
+                    }
+                    panel.warning(Component.translatable(key));
+                }
+            }
+        });
+        // skin: block_data_condition.png and its C-shape pieces (the default texture path)
+        BlockEditors.register(BlockKinds.DATA_CONDITION, new BlockEditor<DataCondition>() {
+            @Override
+            public String summary(DataCondition block, NpcProgram program) {
+                String check = Component.translatable(block.check.translationKey()).getString();
+                return block.check.needsValue() ? block.path + " " + check + " " + block.value : block.path + " " + check;
+            }
+
+            @Override
+            public boolean warning(DataCondition block, NpcProgram program) {
+                return !block.isValid();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, DataCondition block) {
+                panel.label(Component.translatable("npc_assembler.editor.data_condition_help"));
+                panel.choice("npc_assembler.editor.data_condition_target", List.of(DataCondition.Target.values()), block.target,
+                        value -> Component.translatable(value.translationKey()), value -> block.target = value);
+                panel.textField("npc_assembler.editor.edit_data_path", block.path, EditData.MAX_PATH_LENGTH, value -> block.path = value);
+                panel.choice("npc_assembler.editor.data_condition_check", List.of(DataCondition.Check.values()), block.check,
+                        value -> Component.translatable(value.translationKey()), value -> {
+                            block.check = value;
+                            panel.rebuild();
+                        });
+                if (block.check.needsValue()) {
+                    panel.textField("npc_assembler.editor.edit_data_value", block.value, EditData.MAX_LENGTH, value -> block.value = value);
+                }
+                if (!block.isValid()) {
+                    panel.warning(Component.translatable("npc_assembler.editor.data_condition_invalid"));
+                }
+            }
+        });
+        BlockEditors.register(BlockKinds.END, new BlockEditor<End>() {
+            @Override
+            public void buildPanel(BlockPanel panel, End block) {
+                panel.label(Component.translatable("npc_assembler.editor.end_help"));
+            }
+        });
+    }
+
+    public static final BlockEditor<Unknown> UNKNOWN = new BlockEditor<>() {
+        @Override
+        public String summary(Unknown block, NpcProgram program) {
+            return block.type();
+        }
+
+        @Override
+        public boolean warning(Unknown block, NpcProgram program) {
+            return true;
+        }
+
+        @Override
+        public void buildPanel(BlockPanel panel, Unknown block) {
+            panel.warning(Component.translatable("npc_assembler.editor.unknown_help", block.type()));
+        }
+    };
+
+    static void limitRows(BlockPanel panel, UseLimit limit) {
+        panel.category("npc_assembler.editor.category.limit");
+        panel.intField("npc_assembler.editor.limit_max", limit.max, value -> limit.max = UseLimit.clamp(value));
+        panel.choice("npc_assembler.editor.limit_scope", List.of(UseLimit.Scope.values()), limit.scope,
+                value -> Component.translatable(value.translationKey()), value -> limit.scope = value);
+    }
+
+    static void equipmentRows(BlockPanel panel, Equipment equipment) {
+        panel.label(Component.translatable("npc_assembler.editor.equipment_help"));
+        for (EquipmentSlot slot : Equipment.SLOTS) {
+            panel.itemField("npc_assembler.editor.equipment." + slot.getName(), equipment.get(slot));
+        }
+    }
+
+    private static String shortId(String id) {
+        return id.startsWith("minecraft:") ? id.substring(10) : id;
+    }
+}

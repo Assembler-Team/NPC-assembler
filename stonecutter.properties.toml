@@ -1,0 +1,62 @@
+# See https://stonecutter.kikugie.dev/wiki/v2/reference/gradle-api/structured-properties
+mod.id = "npc_assembler"
+mod.name = "NPC Assembler"
+mod.group = "net.to0pa"
+mod.version = "0.0.1"
+mod.description = "Build talking NPCs with a block-programming editor."
+mod.license = "Read attached LICENSE.md"
+
+publish.status = "stable"
+publish.dry_run = false
+publish.modrinth = true
+publish.modrinth_id = "AAAAAAAA"
+publish.curseforge = true
+publish.curseforge_id = "000000"
+publish.github = true
+publish.maven = true
+publish.maven_url = "https://maven.macuguita.com/snapshots"
+
+deps.fabric_loader = "0.20.1"
+loomx.loom_version = "1.20.0-alpha.31"
+deps.mixin = "0.8.5"
+deps.mixinextras = "0.5.5"
+
+["1.21.1"]
+# List of releases to be marked compatible on Modrinth/Curseforge
+mod.mc_releases = ["1.21.1"]
+# pack.mcmeta pack_format
+mod.pack_format = "34"
+
+[fabric]
+# fabricloader version range in fabric.mod.json
+mod.loader_range = ">=0.20.1"
+
+[fabric."1.21.1"]
+# Mod compatibility range in fabric.mod.json
+mod.mc_compat = "~1.21.1"
+deps.fabric_api = "0.116.18+1.21.1"
+
+[neoforge."1.21.1"]
+# Mod compatibility range in neoforge.mods.toml
+mod.mc_compat = "[1.21.1,1.21.2)"
+# loaderVersion in neoforge.mods.toml
+mod.loader_range = "[4,)"
+deps.neo_loader = "21.1.267"
+
+["1.20.1"]
+# List of releases to be marked compatible on Modrinth/Curseforge
+mod.mc_releases = ["1.20.1"]
+# pack.mcmeta pack_format
+mod.pack_format = "15"
+
+[fabric."1.20.1"]
+# Mod compatibility range in fabric.mod.json
+mod.mc_compat = "~1.20.1"
+deps.fabric_api = "0.92.12+1.20.1"
+
+[forge."1.20.1"]
+# Mod compatibility range in mods.toml
+mod.mc_compat = "[1.20.1,1.20.2)"
+# loaderVersion + forge dependency versionRange in mods.toml
+mod.loader_range = "[47,)"
+deps.forge_loader = "1.20.1-47.4.29"

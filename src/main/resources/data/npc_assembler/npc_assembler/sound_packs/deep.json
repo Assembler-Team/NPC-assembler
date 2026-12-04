@@ -1,0 +1,1 @@
+{ "name": "npc_assembler.sound_pack.deep", "icon": "minecraft:goat_horn", "sound": "minecraft:block.note_block.bass", "volume": 0.7, "pitch": 0.8, "pitch_range": 0.2, "every": 2, "order": 50 }

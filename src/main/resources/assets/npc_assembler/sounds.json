@@ -1,0 +1,18 @@
+{
+  "dialog.open": {
+    "subtitle": "npc_assembler.subtitle.dialog_open",
+    "sounds": [{ "name": "minecraft:block.note_block.chime", "type": "event" }]
+  },
+  "dialog.type": {
+    "sounds": [{ "name": "minecraft:block.note_block.hat", "type": "event" }]
+  },
+  "dialog.select": {
+    "sounds": [{ "name": "minecraft:ui.button.click", "type": "event" }]
+  },
+  "dialog.confirm": {
+    "sounds": [{ "name": "minecraft:block.note_block.xylophone", "type": "event" }]
+  },
+  "editor.snap": {
+    "sounds": [{ "name": "minecraft:block.stone_button.click_on", "type": "event", "pitch": 1.9 }]
+  }
+}

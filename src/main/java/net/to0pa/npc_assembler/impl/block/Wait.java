@@ -1,0 +1,97 @@
+package net.to0pa.npc_assembler.impl.block;
+
+import com.mojang.serialization.Codec;
+import net.minecraft.util.Mth;
+import net.minecraft.util.StringRepresentable;
+import net.to0pa.npc_assembler.api.BlockContext;
+import net.to0pa.npc_assembler.api.BlockKind;
+import net.to0pa.npc_assembler.api.BlockResult;
+import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
+import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
+import org.jetbrains.annotations.ApiStatus;
+
+import java.util.Locale;
+
+@ApiStatus.Internal
+public final class Wait extends Program {
+    public static final int MAX_AMOUNT = 72000;
+
+    public enum Unit implements StringRepresentable {
+        SECONDS(20), TICKS(1);
+
+        public static final Codec<Unit> CODEC = StringRepresentable.fromEnum(Unit::values);
+
+        public final int ticks;
+
+        Unit(int ticks) {
+            this.ticks = ticks;
+        }
+
+        @Override
+        public String getSerializedName() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+
+        public String translationKey() {
+            return "npc_assembler.editor.wait_unit." + getSerializedName();
+        }
+    }
+
+    public int amount;
+    public Unit unit;
+    public boolean keepFocus;
+
+    public Wait(String id, int amount, Unit unit, boolean keepFocus) {
+        super(id);
+        this.amount = clampAmount(amount);
+        this.unit = unit;
+        this.keepFocus = keepFocus;
+    }
+
+    public static int clampAmount(int amount) {
+        return Mth.clamp(amount, 0, MAX_AMOUNT);
+    }
+
+    public int ticks() {
+        return amount * unit.ticks;
+    }
+
+    @Override
+    public BlockKind kind() {
+        return BlockKinds.WAIT;
+    }
+
+    @Override
+    protected void write(ValueOutput output) {
+        if (amount > 0) {
+            output.putInt("amount", amount);
+        }
+        if (unit != Unit.SECONDS) {
+            output.store("unit", Unit.CODEC, unit);
+        }
+        if (keepFocus) {
+            output.putBoolean("keep_focus", keepFocus);
+        }
+    }
+
+    static Wait read(String id, ValueInput input) {
+        Unit unit = input.read("unit", Unit.CODEC).orElse(Unit.SECONDS);
+        return new Wait(id, input.getIntOr("amount", 0), unit, input.getBooleanOr("keep_focus", false));
+    }
+
+    @Override
+    public Wait copy() {
+        return new Wait(id, amount, unit, keepFocus);
+    }
+
+    public static Wait createDefault() {
+        return new Wait(null, 3, Unit.SECONDS, true);
+    }
+
+    @Override
+    public BlockResult run(BlockContext context) {
+        return BlockResult.waitTicks(ticks(), keepFocus);
+    }
+
+}

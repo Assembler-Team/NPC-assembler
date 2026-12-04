@@ -1,0 +1,72 @@
+{
+  "name": "npc_assembler.template.conditions",
+  "format": 1,
+  "info": {},
+  "script": [
+    {
+      "type": "data_condition",
+      "path": "{}.Glowing",
+      "check": "matches",
+      "value": "1b",
+      "if": [
+        {
+          "type": "dialog",
+          "pages": [
+            "$<npc_assembler.template.conditions.glowing>"
+          ],
+          "answers": [
+            {
+              "text": "$<npc_assembler.template.conditions.stop>",
+              "body": [
+                {
+                  "type": "edit_data",
+                  "mode": "modify",
+                  "path": "{}.Glowing",
+                  "operation": "remove"
+                }
+              ]
+            },
+            {
+              "text": "$<npc_assembler.template.conditions.bye>",
+              "body": [
+                {
+                  "type": "end"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "else": [
+        {
+          "type": "dialog",
+          "pages": [
+            "$<npc_assembler.template.conditions.wish>"
+          ],
+          "answers": [
+            {
+              "text": "$<npc_assembler.template.conditions.believe>",
+              "body": [
+                {
+                  "type": "edit_data",
+                  "mode": "modify",
+                  "path": "{}.Glowing",
+                  "operation": "set",
+                  "data": "1b"
+                }
+              ]
+            },
+            {
+              "text": "$<npc_assembler.template.conditions.bye>",
+              "body": [
+                {
+                  "type": "end"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

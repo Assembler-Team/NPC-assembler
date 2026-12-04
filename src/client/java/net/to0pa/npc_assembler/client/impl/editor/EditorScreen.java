@@ -1,0 +1,1497 @@
+package net.to0pa.npc_assembler.client.impl.editor;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.math.Axis;
+import net.minecraft.ChatFormatting;
+import net.minecraft.Util;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.*;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
+import net.to0pa.npc_assembler.NpcAssembler;
+import net.to0pa.npc_assembler.api.BlockCategory;
+import net.to0pa.npc_assembler.api.BlockKind;
+import net.to0pa.npc_assembler.api.NpcProgram;
+import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.client.api.BlockEditors;
+import net.to0pa.npc_assembler.client.api.EditorSkinScreen;
+import net.to0pa.npc_assembler.client.impl.ClientPacketDistributor;
+import net.to0pa.npc_assembler.client.impl.GuiUtil;
+import net.to0pa.npc_assembler.client.impl.KeyIcons;
+import net.to0pa.npc_assembler.client.impl.Slice;
+import net.to0pa.npc_assembler.client.impl.dialog.DialogHud;
+import net.to0pa.npc_assembler.impl.block.Equipment;
+import net.to0pa.npc_assembler.impl.block.Goto;
+import net.to0pa.npc_assembler.impl.network.serverbound.ServerboundRemoveNpc;
+import net.to0pa.npc_assembler.impl.registry.NpcAssemblerContent;
+import net.to0pa.npc_assembler.impl.server.NpcTemplates;
+import net.to0pa.npc_assembler.impl.theme.Theme;
+import org.jetbrains.annotations.ApiStatus;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.util.tinyfd.TinyFileDialogs;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+
+//? if >=1.21 {
+import java.time.Duration;
+//?}
+
+@ApiStatus.Internal
+public class EditorScreen extends Screen implements EditorSkinScreen {
+    private static final int TOP_H = 24;
+    private static final int PALETTE_W = 104;
+    // Where a palette block's name starts and how wide it may be before it scrolls.
+    private static final int PALETTE_NAME_X = 14;
+    private static final int PALETTE_NAME_W = PALETTE_W - 8 - 5 - PALETTE_NAME_X;
+    private static final int STATUS_H = 15;
+    private static final int OPEN_ANIMATION_MS = 450;
+    private static final int SNAP_DISTANCE = 22;
+    private static final int TRASH_TEX_W = 16;
+    private static final int TRASH_TEX_H = 26;
+    private static final int TRASH_LID_V = 12;
+    // Pixels the trash lid is drawn lower than in the texture, so closed it covers the bin's opening.
+    private static final int TRASH_LID_SEAT = 7;
+    private static final int TRASH_TOP_V = 2 + TRASH_LID_SEAT;
+    private static final int TRASH_BOTTOM_V = 24;
+    private static final float TRASH_HINGE_U = 2.0F;
+    private static final float TRASH_HINGE_V = 9.5F;
+    private static final float TRASH_SCALE = 1.5F;
+    private static final int TRASH_MARGIN = 6;
+    private static final float TRASH_LID_ANGLE = 35.0F;
+    private static final float TRASH_SHRINK = 0.45F;
+    private static final int PALETTE_ENTRY_H = 22;
+    private static final int PALETTE_CATEGORY_H = 14;
+    private static final int PALETTE_CATEGORY_MARGIN = 5;
+    public final int entityId;
+    private String shadow;
+    private Object lastEdited;
+    private NpcProgram program;
+    private EditorLayout layout;
+    private double panX;
+    private double panY;
+    private float zoom = 1.0F;
+    private float targetZoom = 1.0F;
+    private double zoomAnchorX;
+    private double zoomAnchorY;
+    private double zoomCanvasX;
+    private double zoomCanvasY;
+    private long zoomTime;
+    private Inspector inspector;
+    private int paletteScroll;
+    private double paletteTarget;
+    private double paletteShown;
+    private long paletteFrame;
+    private final List<Inspector> leaving = new ArrayList<>();
+    private final Deque<String> undo = new ArrayDeque<>();
+    private final Deque<String> redo = new ArrayDeque<>();
+    private boolean dirty;
+    private Popup popup;
+    private Component status;
+    private long statusTime;
+    private boolean statusWarning;
+
+    private double pressX;
+    private double pressY;
+    private boolean moved;
+    private EditorLayout.BlockNode pressedNode;
+    private EditorLayout.AnswerNode pressedAnswer;
+    private boolean pressedHat;
+    private boolean panning;
+    private double panStartX;
+    private double panStartY;
+    private int baseStartX;
+    private int baseStartY;
+    private List<Program> dragStack;
+    private double dragOffX;
+    private double dragOffY;
+    // The program before the dragged blocks were picked up, to restore them when dropped on the side bar.
+    private String dragOrigin;
+    private float trashShown;
+    private float trashOpen;
+    private long trashFrame;
+
+    // First frame time, for the opening animation (kept when returning from a picker).
+    private long openedAt;
+
+    public EditorScreen(int entityId, NpcProgram program) {
+        super(Component.translatable("npc_assembler.editor.title"));
+        this.entityId = entityId;
+        this.program = program;
+        this.layout = EditorLayout.of(program);
+        this.shadow = program.toJson();
+    }
+
+    public NpcProgram program() {
+        return program;
+    }
+
+    Font font() {
+        return font;
+    }
+
+    private static ItemStack tooltipItem = ItemStack.EMPTY;
+    private static Component tooltipText;
+
+    static void showTooltip(ItemStack item, Component text) {
+        tooltipItem = item;
+        tooltipText = item.isEmpty() ? text : null;
+    }
+
+    static void renderQueuedTooltip(GuiGraphics graphics, Font font, int mouseX, int mouseY) {
+        if (!tooltipItem.isEmpty() || tooltipText != null) {
+            graphics.flush();
+            if (!tooltipItem.isEmpty()) {
+                graphics.renderTooltip(font, tooltipItem, mouseX, mouseY);
+            } else {
+                graphics.renderTooltip(font, tooltipText, mouseX, mouseY);
+            }
+        }
+        tooltipItem = ItemStack.EMPTY;
+        tooltipText = null;
+    }
+
+    void openEquipmentEditor(Equipment equipment) {
+        minecraft.setScreen(new EquipmentScreen(this, equipment));
+    }
+
+    HolderLookup.Provider registries() {
+        // the screen is not attached yet when the OpenEditor packet fills the templates (minecraft is null)
+        if (minecraft == null || minecraft.level == null) {
+            return HolderLookup.Provider.create(Stream.empty());
+        }
+        return minecraft.level.registryAccess();
+    }
+
+    Entity npcEntity() {
+        return minecraft == null || minecraft.level == null || entityId < 0 ? null : minecraft.level.getEntity(entityId);
+    }
+
+    void openParticlePicker(Consumer<ResourceLocation> onPick) {
+        minecraft.setScreen(new ParticlePickerScreen(this, onPick));
+    }
+
+    void openSoundPicker(Consumer<ResourceLocation> onPick) {
+        minecraft.setScreen(new SoundPickerScreen(this, onPick));
+    }
+
+    void openItemPicker(Consumer<ItemStack> onPick) {
+        minecraft.setScreen(new ItemPickerScreen(this, onPick));
+    }
+
+    void addPanelWidget(AbstractWidget widget) {
+        addWidget(widget); // the panel draws its own widgets, so it can move them
+    }
+
+    void removePanelWidget(AbstractWidget widget) {
+        removeWidget(widget);
+    }
+
+    void markDirty() {
+        dirty = true;
+        lastEdited = null;
+        shadow = program.toJson();
+    }
+
+    // After a settings change: typing in one field is one undo step, moving to another starts a new one.
+    void markEdited() {
+        dirty = true;
+        String now = program.toJson();
+        if (now.equals(shadow)) {
+            return;
+        }
+        Object field = getFocused();
+        if (field == null || field != lastEdited) {
+            if (undo.isEmpty() || !undo.peek().equals(shadow)) {
+                undo.push(shadow);
+                while (undo.size() > 64) {
+                    undo.removeLast();
+                }
+            }
+            redo.clear();
+        }
+        lastEdited = field;
+        shadow = now;
+    }
+
+    void pushUndo() {
+        lastEdited = null;
+        String snapshot = program.toJson();
+        if (!undo.isEmpty() && undo.peek().equals(snapshot)) {
+            return;
+        }
+        undo.push(snapshot);
+        while (undo.size() > 64) {
+            undo.removeLast();
+        }
+        redo.clear();
+    }
+
+    private boolean menuOpen;
+    private Button fileButton;
+    private final List<Button> menuButtons = new ArrayList<>();
+    private static final int MENU_PAD = 5;
+    private static final int BUTTON_Y = 3;
+    private static final int MENU_MARGIN = 3;
+    private int menuX;
+    private int menuY;
+    private int menuW;
+    private int menuH;
+    private boolean templatesOpen;
+    private final List<Button> templateButtons = new ArrayList<>();
+    private int subX;
+    private int subY;
+    private int subW;
+    private int subH;
+    private final List<NpcTemplates.TemplateEntry> templates = new ArrayList<>();
+
+    public void setTemplates(List<NpcTemplates.TemplateEntry> list) {
+        templates.clear();
+        templates.addAll(list);
+    }
+
+    @Override
+    protected void init() {
+        layout = EditorLayout.of(program);
+        if (popup != null) {
+            popup.layout(font, width, height);
+        }
+        String[] keys = {"save", "test", "file", "undo", "redo", "close"};
+        Runnable[] actions = {this::save, this::test, this::toggleFileMenu, this::undo, this::redo, this::requestClose};
+        int bw = 44;
+        int bh = 16;
+        int total = 0;
+        for (String key : keys) {
+            total += (isIcon(key) ? bh : bw) + 3;
+        }
+        int x = width - total - 2;
+        for (int i = 0; i < keys.length; i++) {
+            Runnable action = actions[i];
+            Component name = Component.translatable("npc_assembler.editor." + keys[i]);
+            Button b;
+            if (isIcon(keys[i])) {
+                b = addRenderableWidget(new EditorSkin.IconButton(keys[i], x, BUTTON_Y, bh, name, btn -> action.run()));
+                x += bh + 3;
+            } else {
+                b = addRenderableWidget(new EditorSkin.SkinnedButton("button", x, BUTTON_Y, bw, bh, name, btn -> action.run()));
+                x += bw + 3;
+            }
+            if (keys[i].equals("file")) {
+                fileButton = b;
+            }
+            {
+                // the keybind tooltip, after hovering for 1 second
+                b.setTooltip(Tooltip.create(
+                        KeyIcons.translate("npc_assembler.editor.key_" + keys[i])));
+                //? if >=1.21 {
+                b.setTooltipDelay(Duration.ofSeconds(1));
+                //?} else {
+                /*b.setTooltipDelay(1000);
+                 *///?}
+            }
+        }
+        menuButtons.clear();
+        menuW = 90;
+        menuX = Math.min(fileButton.getX(), width - menuW - 2);
+        menuY = TOP_H + MENU_MARGIN;
+        menuButtons.add(new EditorSkin.SkinnedButton("button", menuX + MENU_PAD, menuY + MENU_PAD, menuW - MENU_PAD * 2, 16, Component.translatable("npc_assembler.editor.save_file"), value -> {
+            menuOpen = false;
+            saveFile();
+        }));
+        menuButtons.add(new EditorSkin.SkinnedButton("button", menuX + MENU_PAD, menuY + MENU_PAD + 18, menuW - MENU_PAD * 2, 16, Component.translatable("npc_assembler.editor.load_file"), value -> {
+            menuOpen = false;
+            loadFile();
+        }));
+        int templatesRow = menuY + MENU_PAD + 36;
+        menuButtons.add(new EditorSkin.SkinnedButton("button", menuX + MENU_PAD, templatesRow, menuW - MENU_PAD * 2, 16, Component.translatable("npc_assembler.editor.templates"), value -> templatesOpen = !templatesOpen));
+        menuH = MENU_PAD * 2 + menuButtons.size() * 18 - 2;
+        templateButtons.clear();
+        subW = 110;
+        subX = menuX - subW - 2;
+        subY = templatesRow - MENU_PAD;
+        for (int i = 0; i < templates.size(); i++) {
+            NpcTemplates.TemplateEntry template = templates.get(i);
+            templateButtons.add(new EditorSkin.SkinnedButton("button", subX + MENU_PAD, subY + MENU_PAD + i * 18, subW - MENU_PAD * 2, 16, Component.translatable(template.name()), value -> {
+                menuOpen = false;
+                loadTemplate(template);
+            }));
+        }
+        if (templates.isEmpty()) {
+            Button none = new EditorSkin.SkinnedButton("button", subX + MENU_PAD, subY + MENU_PAD, subW - MENU_PAD * 2, 16, Component.translatable("npc_assembler.editor.no_templates"), value -> {
+            });
+            none.active = false;
+            templateButtons.add(none);
+        }
+        subH = MENU_PAD * 2 + templateButtons.size() * 18 - 2;
+        if (inspector != null) {
+            placeInspector();
+        }
+    }
+
+    private static boolean isIcon(String key) {
+        return key.equals("undo") || key.equals("redo");
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        Inspector.tickPreview(); // the sound pack preview button
+    }
+
+    //? if >=1.20.2 {
+    @Override
+    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        // the canvas is drawn in render(). No vanilla blur/dirt background
+    }
+    //?}
+
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        BlockPainter.newFrame();
+        try {
+            renderEditor(graphics, mouseX, mouseY, partialTick);
+        } finally {
+            BlockPainter.endFrame();
+        }
+    }
+
+    private void renderEditor(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        int realMouseX = mouseX;
+        int realMouseY = mouseY;
+        if (popup != null) {
+            // nothing under the popup reacts to the mouse
+            mouseX = -1000;
+            mouseY = -1000;
+        }
+        Theme theme = Theme.get();
+        animateZoom();
+        layout = EditorLayout.of(program);
+        // drop target is found on the normal layout. The drawing opens room for the dragged stack there
+        Optional<EditorLayout.DropTarget> dropTarget = findTarget(mouseX, mouseY);
+        EditorLayout view = dropTarget.isPresent() ? EditorLayout.withGap(program, dropTarget.get(), EditorLayout.stackHeight(dragStack)) : layout;
+
+        // canvas, pushed back in depth so the settings panel and widgets always cover it
+        graphics.pose().pushPose();
+        graphics.pose().translate(0, 0, -100);
+        graphics.fill(0, 0, width, height, theme.editorBackground);
+        float opening = openingProgress();
+        if (opening < 1.0F) {
+            // while the bars slide in, the canvas also shows behind them, so no flat color peeks through the gaps
+            graphics.enableScissor(0, 0, width, height);
+        } else {
+            graphics.enableScissor(PALETTE_W, TOP_H, width, height - STATUS_H);
+        }
+        drawCanvasBackground(graphics);
+        // everything else sits in front of the shadows, which only show on the background
+        GuiUtil.setShadowFloorHere(graphics, 0.5F);
+        graphics.pose().translate(0, 0, 1);
+        graphics.pose().translate(PALETTE_W + panX, TOP_H + panY, 0);
+        graphics.pose().scale(zoom, zoom, 1);
+        // the selected block is drawn last, so its white outline is not covered by its neighbours
+        boolean hatSelected = inspector != null && inspector.target == Inspector.BASE;
+        if (!hatSelected) {
+            BlockPainter.drawHat(graphics, font, program, view.hatX, view.hatY, false);
+        }
+        EditorLayout.BlockNode selectedNode = null;
+        for (EditorLayout.BlockNode node : view.blocks) {
+            if (inspector != null && inspector.target == node.block()) {
+                selectedNode = node;
+                continue;
+            }
+            if (!onScreen(node)) {
+                continue;
+            }
+            BlockPainter.drawBlock(graphics, font, node.block(), node.x(), node.y(), program, false);
+            graphics.flush(); // text is batched. Flush so the next block covers it properly
+        }
+        if (selectedNode != null) {
+            BlockPainter.drawBlock(graphics, font, selectedNode.block(), selectedNode.x(), selectedNode.y(), program, true);
+            graphics.flush();
+        }
+        if (hatSelected) {
+            BlockPainter.drawHat(graphics, font, program, view.hatX, view.hatY, true);
+            graphics.flush();
+        }
+        if (dropTarget.isPresent()) {
+            int tx = dropTarget.get().x();
+            int ty = dropTarget.get().y();
+            GuiUtil.sliced(graphics, BlockPainter.DROP_LINE, tx, ty - 1, EditorLayout.BLOCK_W, 3);
+            graphics.flush();
+        }
+        EditorLayout.clearGap();
+        graphics.disableScissor();
+        graphics.flush();
+        graphics.pose().popPose();
+
+        drawTrash(graphics, mouseX, mouseY);
+
+        if (opening < 1.0F) {
+            // the canvas fades in: covered by the background color, less and less
+            int cover = Math.round((1.0F - opening) * 255) << 24 | (theme.editorBackground & 0xFFFFFF);
+            // no depth written, or the bars' shadows (drawn deeper, on the canvas floor) would be hidden until the end
+            RenderSystem.depthMask(false);
+            graphics.fill(0, 0, width, height, cover);
+            graphics.flush();
+            RenderSystem.depthMask(true);
+        }
+        float hidden = 1.0F - opening; // how far the bars still are from their place
+        graphics.pose().pushPose();
+        graphics.pose().translate(-hidden * PALETTE_W, 0, 0);
+        drawPalette(graphics, theme);
+        graphics.flush();
+        graphics.pose().popPose();
+        leaving.removeIf(Inspector::closed);
+        graphics.pose().pushPose();
+        graphics.pose().translate(hidden * (Inspector.WIDTH + 8), 0, 0);
+        for (Inspector old : leaving) {
+            old.render(graphics, font, width, mouseX, mouseY, partialTick);
+        }
+        if (inspector != null) {
+            // in front of a panel that is still leaving (text has depth, so it would show through)
+            graphics.pose().pushPose();
+            graphics.pose().translate(0, 0, 20);
+            inspector.render(graphics, font, width, mouseX, mouseY, partialTick);
+            graphics.flush();
+            graphics.pose().popPose();
+        }
+        graphics.flush();
+        graphics.pose().popPose();
+        graphics.pose().pushPose();
+        graphics.pose().translate(0, hidden * STATUS_H, 60);
+        drawBottomBar(graphics, theme);
+        graphics.flush();
+        graphics.pose().popPose();
+
+        // the top bar and its buttons (the screen's only own widgets) slide down together
+        graphics.pose().pushPose();
+        graphics.pose().translate(0, -hidden * TOP_H, 0);
+        drawBars(graphics, theme);
+        graphics.flush();
+        super.render(graphics, mouseX, mouseY, partialTick);
+        graphics.flush();
+        graphics.pose().popPose();
+
+        if (menuOpen) {
+            graphics.flush();
+            graphics.pose().pushPose();
+            graphics.pose().translate(0, 0, 150);
+            GuiUtil.setShadowFloorHere(graphics, -0.5F); // the menu's shadow falls on what is under the menu
+            GuiUtil.slicedShadowed(graphics, EditorSkin.MENU, menuX, menuY, menuW, menuH);
+            for (Button b : menuButtons) {
+                b.render(graphics, mouseX, mouseY, partialTick);
+            }
+            if (templatesOpen) {
+                GuiUtil.slicedShadowed(graphics, EditorSkin.MENU, subX, subY, subW, subH);
+                for (Button b : templateButtons) {
+                    b.render(graphics, mouseX, mouseY, partialTick);
+                }
+            }
+            GuiUtil.setShadowFloor(-99.5F);
+            graphics.flush();
+            graphics.pose().popPose();
+        }
+
+        if (dragStack != null) {
+            graphics.flush();
+            graphics.pose().pushPose();
+            graphics.pose().translate(0, 0, 200);
+            // shrinks toward the mouse while over the trash
+            float shrink = 1.0F - TRASH_SHRINK * trashOpen;
+            graphics.pose().translate(mouseX, mouseY, 0);
+            graphics.pose().scale(shrink, shrink, 1);
+            graphics.pose().translate(-dragOffX, -dragOffY, 0);
+            graphics.pose().scale(zoom, zoom, 1);
+            BlockPainter.drawStack(graphics, font, dragStack, 0, 0, program);
+            graphics.flush();
+            graphics.pose().popPose();
+        }
+        if (popup == null) {
+            renderQueuedTooltip(graphics, font, realMouseX, realMouseY);
+        }
+        tooltipItem = ItemStack.EMPTY;
+        tooltipText = null;
+        if (popup != null) {
+            graphics.flush();
+            graphics.pose().pushPose();
+            graphics.pose().translate(0, 0, 300);
+            popup.render(graphics, font, width, height, realMouseX, realMouseY, partialTick);
+            graphics.flush();
+            graphics.pose().popPose();
+        }
+    }
+
+    private boolean onScreen(EditorLayout.BlockNode node) {
+        int x = sx(node.x());
+        int y = sy(node.y());
+        return x < width && x + (EditorLayout.width(node.block()) + 8) * zoom > PALETTE_W
+                && y < height - STATUS_H && y + (EditorLayout.height(node.block()) + 8) * zoom > TOP_H;
+    }
+
+    private float openingProgress() {
+        long now = Util.getMillis();
+        if (openedAt == 0) {
+            openedAt = now;
+        }
+        float phase = Math.min(1.0F, (now - openedAt) / (float) OPEN_ANIMATION_MS);
+        return 1.0F - (float) Math.pow(1.0F - phase, 3);
+    }
+
+    private void drawCanvasBackground(GuiGraphics graphics) {
+        Slice tile = Slice.of(EditorSkin.BACKGROUND);
+        int tw = Math.max(1, tile.width);
+        int th = Math.max(1, tile.height);
+        // drawn in canvas units, so it scales with the blocks
+        // covers the whole screen (the scissor keeps it to the canvas), so it also fills behind the bars while they slide in
+        int x = Mth.floor(cx(0) / tw) * tw;
+        int y = Mth.floor(cy(0) / th) * th;
+        int w = Mth.ceil(width / zoom) + 2 * tw;
+        int h = Mth.ceil(height / zoom) + 2 * th;
+        graphics.pose().pushPose();
+        graphics.pose().translate(PALETTE_W + panX, TOP_H + panY, 0);
+        graphics.pose().scale(zoom, zoom, 1);
+        GuiUtil.sliced(graphics, EditorSkin.BACKGROUND, x, y, w, h);
+        graphics.pose().popPose();
+    }
+
+    static double ease(double current, double target, double seconds) {
+        double next = current + (target - current) * (1 - Math.exp(-seconds * 20));
+        return Math.abs(target - next) < 0.5 ? target : next;
+    }
+
+    private void drawPaletteName(GuiGraphics graphics, Theme theme, BlockKind kind, int textY) {
+        Component name = Component.translatable(kind.translationKey());
+        int color = BlockEditors.get(kind).textColor(theme);
+        boolean shadow = theme.blockTextShadow != 0;
+        EditorSkin.drawScrolling(graphics, PALETTE_NAME_X, textY - 1, PALETTE_NAME_W, font.lineHeight + 2, font.width(name),
+                offset -> graphics.drawString(font, name, PALETTE_NAME_X - offset, textY, color, shadow));
+    }
+
+    private void drawPalette(GuiGraphics graphics, Theme theme) {
+        long now = System.nanoTime();
+        paletteShown = ease(paletteShown, paletteTarget, paletteFrame == 0 ? 0 : Math.min(0.1, (now - paletteFrame) / 1.0E9));
+        paletteFrame = now;
+        GuiUtil.slicedShadowed(graphics, EditorSkin.SIDE_BAR, 0, TOP_H, PALETTE_W, height - STATUS_H - TOP_H);
+        EditorSkin.drawTitle(graphics, font, Component.translatable("npc_assembler.editor.palette"),
+                8, TOP_H + 5, theme.sidebarText);
+        int listTop = TOP_H + 20;
+        int listBottom = height - STATUS_H;
+        clampPaletteScroll();
+        graphics.enableScissor(0, listTop, PALETTE_W, listBottom);
+        int y = TOP_H + 24 - paletteScroll;
+        for (BlockCategory category : paletteCategories()) {
+            y += PALETTE_CATEGORY_MARGIN;
+            Component title = Component.translatable(category.translationKey()).withStyle(ChatFormatting.BOLD);
+            graphics.drawString(font, title, 8, y, theme.sidebarText, false);
+            int lineX = 8 + font.width(title) + 4;
+            graphics.fill(lineX, y + 4, PALETTE_W - 8, y + 5, theme.sidebarText);
+            y += PALETTE_CATEGORY_H;
+            for (BlockKind kind : category.kinds()) {
+                GuiUtil.slicedShadowed(graphics, BlockPainter.skin(kind), 8, y, PALETTE_W - 16, PALETTE_ENTRY_H + EditorLayout.OVERLAP);
+                drawPaletteName(graphics, theme, kind, y + EditorLayout.TEXT_Y);
+                y += PALETTE_ENTRY_H + 6;
+            }
+        }
+        graphics.disableScissor();
+        int content = paletteHeight();
+        int shown = listBottom - listTop;
+        if (content > shown) {
+            int barH = Math.max(12, shown * shown / content);
+            int barY = listTop + (int) ((shown - barH) * (double) paletteScroll / (content - shown));
+            graphics.fill(PALETTE_W - 5, barY, PALETTE_W - 3, barY + barH, (theme.sidebarText & 0xFFFFFF) | 0xC0000000);
+        }
+    }
+
+    private int trashX() {
+        return PALETTE_W + TRASH_MARGIN;
+    }
+
+    private int trashY() {
+        return height - STATUS_H - TRASH_MARGIN - Math.round(TRASH_BOTTOM_V * TRASH_SCALE);
+    }
+
+    private boolean overTrash(double mouseX, double mouseY) {
+        int pad = 6;
+        return dragStack != null && mouseX >= trashX() - pad && mouseX < trashX() + Math.round(TRASH_TEX_W * TRASH_SCALE) + pad
+                && mouseY >= trashY() + TRASH_TOP_V * TRASH_SCALE - pad && mouseY < height - STATUS_H;
+    }
+
+    // The trash in the canvas's bottom left: slides up while blocks are dragged, opens over it.
+    private void drawTrash(GuiGraphics graphics, int mouseX, int mouseY) {
+        long now = System.nanoTime();
+        float seconds = trashFrame == 0 ? 0 : (float) Math.min(0.1, (now - trashFrame) / 1.0E9);
+        trashFrame = now;
+        trashShown = easeTo(trashShown, dragStack != null ? 1.0F : 0.0F, seconds, 14);
+        trashOpen = easeTo(trashOpen, overTrash(mouseX, mouseY) ? 1.0F : 0.0F, seconds, 18);
+        if (trashShown <= 0.0F) {
+            return;
+        }
+        int x = trashX();
+        // hidden: its top is at the bottom bar's top edge. The scissor keeps it behind the bar
+        int y = trashY() + Math.round((1.0F - trashShown) * ((TRASH_BOTTOM_V - TRASH_TOP_V) * TRASH_SCALE + TRASH_MARGIN));
+        graphics.enableScissor(PALETTE_W, TOP_H, width, height - STATUS_H);
+        graphics.pose().pushPose();
+        // drawn in texture pixels from here on
+        graphics.pose().translate(x, y, 0);
+        graphics.pose().scale(TRASH_SCALE, TRASH_SCALE, 1);
+        graphics.blit(EditorSkin.TRASH, 0, TRASH_LID_V, TRASH_TEX_W, TRASH_TEX_H - TRASH_LID_V,
+                0, TRASH_LID_V, TRASH_TEX_W, TRASH_TEX_H - TRASH_LID_V, TRASH_TEX_W, TRASH_TEX_H);
+        // the lid is drawn TRASH_LID_SEAT pixels lower than in the texture, over the bin's opening.
+        // open, it turns on its left hinge and lifts a little
+        graphics.pose().translate(TRASH_HINGE_U, TRASH_LID_SEAT + TRASH_HINGE_V - 1.5F * trashOpen, 0);
+        graphics.pose().mulPose(Axis.ZP.rotationDegrees(-TRASH_LID_ANGLE * trashOpen));
+        graphics.pose().translate(-TRASH_HINGE_U, -TRASH_HINGE_V, 0);
+        graphics.blit(EditorSkin.TRASH, 0, 0, TRASH_TEX_W, TRASH_LID_V,
+                0, 0, TRASH_TEX_W, TRASH_LID_V, TRASH_TEX_W, TRASH_TEX_H);
+        graphics.pose().popPose();
+        graphics.disableScissor();
+        graphics.flush();
+    }
+
+    private static float easeTo(float current, float target, float seconds, float speed) {
+        float next = current + (target - current) * (1.0F - (float) Math.exp(-seconds * speed));
+        return Math.abs(target - next) < 0.01F ? target : next;
+    }
+
+    private void drawBars(GuiGraphics graphics, Theme theme) {
+        GuiUtil.slicedShadowed(graphics, EditorSkin.TOP_BAR, 0, 0, width, TOP_H);
+        Component title = Component.translatable("npc_assembler.editor.title").append(dirty ? " *" : "");
+        int logoSize = TOP_H - 8;
+        Slice logo = Slice.of(EditorSkin.LOGO);
+        GuiUtil.withShadow(graphics, () -> graphics.blit(EditorSkin.LOGO, 4, 4, logoSize, logoSize, 0, 0, logo.width, logo.height, logo.width, logo.height));
+        int titleX = 4 + logoSize + 4;
+        graphics.drawString(font, title, titleX, 8, theme.editorText, false);
+        graphics.drawString(font, "v" + NpcAssembler.VERSION, titleX + font.width(title) + 6, 8,
+                theme.editorSubtext, false);
+    }
+
+    private void drawBottomBar(GuiGraphics graphics, Theme theme) {
+        GuiUtil.sliced(graphics, EditorSkin.BOTTOM_BAR, 0, height - STATUS_H, width, STATUS_H);
+        boolean recent = status != null && System.currentTimeMillis() - statusTime < 5000;
+        Component left = recent ? status : KeyIcons.translate("npc_assembler.editor.help");
+        graphics.drawString(font, left, 6, height - STATUS_H + 4, recent && statusWarning ? theme.colorWarning : theme.editorStatusText, false);
+        int missing = countMissingTargets();
+        if (missing > 0) {
+            Component warn = Component.translatable("npc_assembler.editor.warn_goto", missing);
+            graphics.drawString(font, warn, width - font.width(warn) - 6, height - STATUS_H + 4, theme.colorWarning, false);
+        }
+    }
+
+    private int countMissingTargets() {
+        int[] count = {0};
+        program.forEachBlock(block -> {
+            if (block instanceof Goto jump && BlockPainter.findDialog(program, jump.target).isEmpty()) {
+                count[0]++;
+            }
+        });
+        return count[0];
+    }
+
+
+    private int sx(int canvasX) {
+        return (int) Math.round(PALETTE_W + panX + canvasX * zoom);
+    }
+
+    private int sy(int canvasY) {
+        return (int) Math.round(TOP_H + panY + canvasY * zoom);
+    }
+
+    // Zoom steps where every texture pixel covers a whole number of screen pixels.
+    private float[] zoomSteps() {
+        double gui = minecraft == null ? 1 : minecraft.getWindow().getGuiScale();
+        TreeSet<Float> steps = new TreeSet<>();
+        steps.add(1.0F);
+        steps.add((float) (0.5 / gui));
+        for (int step = 1; step <= Mth.floor(2 * gui); step++) {
+            steps.add((float) (step / gui));
+        }
+        steps.removeIf(value -> value < 0.3F || value > 2.0F);
+        float[] out = new float[steps.size()];
+        int i = 0;
+        for (float z : steps) {
+            out[i++] = z;
+        }
+        return out;
+    }
+
+    private void animateZoom() {
+        if (zoom == targetZoom) {
+            return;
+        }
+        long now = System.nanoTime();
+        double seconds = Math.min(0.1, (now - zoomTime) / 1.0E9);
+        zoomTime = now;
+        // exponential ease: covers most of the way in the first frames, then slows down
+        double blend = 1 - Math.exp(-seconds * 20);
+        zoom = (float) (Math.log(zoom) + (Math.log(targetZoom) - Math.log(zoom)) * blend);
+        zoom = (float) Math.exp(zoom);
+        boolean done = Mth.abs(zoom - targetZoom) < 0.002F;
+        if (done) {
+            zoom = targetZoom;
+        }
+        panX = zoomAnchorX - PALETTE_W - zoomCanvasX * zoom;
+        panY = zoomAnchorY - TOP_H - zoomCanvasY * zoom;
+        if (done) {
+            // on whole screen pixels, so the pixels of every block line up evenly
+            double gui = minecraft.getWindow().getGuiScale();
+            panX = Math.round(panX * gui) / gui;
+            panY = Math.round(panY * gui) / gui;
+            if (inspector != null && !docked()) {
+                rebuildInspector();
+            }
+        }
+    }
+
+    private double cx(double screenX) {
+        return (screenX - PALETTE_W - panX) / zoom;
+    }
+
+    private double cy(double screenY) {
+        return (screenY - TOP_H - panY) / zoom;
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (popup != null) {
+            return popup.mouseClicked(mouseX, mouseY, button);
+        }
+        if (menuOpen) {
+            for (Button b : menuButtons) {
+                if (b.mouseClicked(mouseX, mouseY, button)) {
+                    return true;
+                }
+            }
+            if (templatesOpen) {
+                for (Button b : templateButtons) {
+                    if (b.mouseClicked(mouseX, mouseY, button)) {
+                        return true;
+                    }
+                }
+            }
+            boolean onMenu = mouseX >= menuX && mouseX < menuX + menuW && mouseY >= menuY && mouseY < menuY + menuH
+                    || templatesOpen && mouseX >= subX && mouseX < subX + subW && mouseY >= subY && mouseY < subY + subH;
+            if (onMenu) {
+                return true;
+            }
+            if (!fileButton.isMouseOver(mouseX, mouseY)) {
+                menuOpen = false;
+            }
+        }
+        if (mouseY >= height - STATUS_H) {
+            return false; // the bottom bar covers the panel: nothing under it can be clicked
+        }
+        if (inspector != null && inspector.moving() && inspector.contains(mouseX, mouseY)) {
+            return true; // wait until the panel has arrived
+        }
+        if (super.mouseClicked(mouseX, mouseY, button)) {
+            return true;
+        }
+        if (inspector != null && inspector.contains(mouseX, mouseY)) {
+            return true;
+        }
+        setFocused(null);
+        if (mouseY < TOP_H || mouseY >= height - STATUS_H) {
+            return false;
+        }
+        pressX = mouseX;
+        pressY = mouseY;
+        moved = false;
+        if (mouseX < PALETTE_W) {
+            Optional<BlockKind> kind = paletteAt(mouseX, mouseY);
+            if (kind.isPresent() && button == 0) {
+                pushUndo();
+                List<Program> stack = new ArrayList<>();
+                Program created = Program.create(kind.get());
+                BlockEditors.of(created).onCreated(created);
+                stack.add(created);
+                dragStack = stack;
+                dragOrigin = null;
+                dragOffX = (mouseX - 8) * zoom;
+                dragOffY = (mouseY - paletteY(kind.get())) * zoom;
+                closeInspector();
+            }
+            return true;
+        }
+        double x = cx(mouseX);
+        double y = cy(mouseY);
+        if (button == 0) {
+            for (int i = layout.blocks.size() - 1; i >= 0; i--) {
+                EditorLayout.BlockNode node = layout.blocks.get(i);
+                if (node.contains(x, y)) {
+                    pressedNode = node;
+                    for (EditorLayout.AnswerNode answer : layout.answers) {
+                        if (answer.block() == node.block() && answer.contains(x, y)) {
+                            pressedAnswer = answer;
+                        }
+                    }
+                    return true;
+                }
+            }
+            if (layout.hatContains(x, y)) {
+                pressedHat = true;
+                baseStartX = program.baseX;
+                baseStartY = program.baseY;
+                return true;
+            }
+        }
+        panning = true;
+        panStartX = panX;
+        panStartY = panY;
+        return true;
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (popup != null) {
+            return true;
+        }
+        if (super.mouseDragged(mouseX, mouseY, button, dragX, dragY)) {
+            return true;
+        }
+        if (Math.abs(mouseX - pressX) > 3 || Math.abs(mouseY - pressY) > 3) {
+            moved = true;
+        }
+        if (dragStack != null || !moved) {
+            return true;
+        }
+        if (pressedNode != null) {
+            if (hasAltDown()) {
+                pickUpCopy(pressedNode);
+            } else {
+                pickUp(pressedNode);
+            }
+            pressedNode = null;
+            pressedAnswer = null;
+        } else if (pressedHat) {
+            program.baseX = baseStartX + (int) ((mouseX - pressX) / zoom);
+            program.baseY = baseStartY + (int) ((mouseY - pressY) / zoom);
+            markDirty();
+            if (inspector != null) {
+                rebuildInspector();
+            }
+        } else if (panning) {
+            panX = panStartX + (mouseX - pressX);
+            panY = panStartY + (mouseY - pressY);
+            if (inspector != null) {
+                rebuildInspector();
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (popup != null) {
+            return true;
+        }
+        if (dragStack != null) {
+            drop(mouseX, mouseY);
+            resetPress();
+            return true;
+        }
+        if (!moved) {
+            if (pressedAnswer != null) {
+                openInspector(pressedAnswer.block());
+            } else if (pressedNode != null) {
+                openInspector(pressedNode.block());
+            } else if (pressedHat) {
+                openInspector(Inspector.BASE);
+            } else if (panning && docked()) {
+                closeInspector(); // a click on the empty canvas deselects
+            }
+        }
+        resetPress();
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    private void resetPress() {
+        pressedNode = null;
+        pressedAnswer = null;
+        pressedHat = false;
+        panning = false;
+        moved = false;
+    }
+
+    //? if >=1.20.2 {
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (popup != null) {
+            return true;
+        }
+        if (scrollPanel(mouseX, mouseY, scrollY)) {
+            return true;
+        }
+        if (super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)) {
+            return true;
+        }
+        return scroll(mouseX, mouseY, scrollY);
+    }
+    //?} else {
+    /*@Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (popup != null) {
+            return true;
+        }
+        if (scrollPanel(mouseX, mouseY, delta)) {
+            return true;
+        }
+        if (super.mouseScrolled(mouseX, mouseY, delta)) {
+            return true;
+        }
+        return scroll(mouseX, mouseY, delta);
+    }
+    *///?}
+
+    // The wheel over the settings panel scrolls the panel, not the buttons under the mouse.
+    private boolean scrollPanel(double mouseX, double mouseY, double delta) {
+        if (mouseX < PALETTE_W && mouseY >= TOP_H && mouseY < height - STATUS_H) {
+            paletteTarget -= delta * 20;
+            clampPaletteScroll();
+            return true;
+        }
+        if (inspector == null || !inspector.contains(mouseX, mouseY)) {
+            return false;
+        }
+        if (getChildAt(mouseX, mouseY).orElse(null) instanceof MultiLineEditBox) {
+            return false;
+        }
+        inspector.scrollBy(-delta * 16);
+        return true;
+    }
+
+    private boolean scroll(double mouseX, double mouseY, double delta) {
+        if (inspector != null && inspector.contains(mouseX, mouseY)) {
+            inspector.scrollBy(-delta * 16);
+            return true;
+        }
+        if (mouseX < PALETTE_W) {
+            return false;
+        }
+        // the wheel zooms, keeping the point under the mouse in place (dragging the canvas moves it)
+        float[] zooms = zoomSteps();
+        int step = 0;
+        while (step < zooms.length - 1 && zooms[step] < targetZoom - 1.0E-4F) {
+            step++;
+        }
+        int next = Mth.clamp(step + (delta > 0 ? 1 : -1), 0, zooms.length - 1);
+        if (Mth.abs(zooms[next] - targetZoom) < 1.0E-4F) {
+            return true;
+        }
+        zoomAnchorX = mouseX;
+        zoomAnchorY = mouseY;
+        zoomCanvasX = cx(mouseX);
+        zoomCanvasY = cy(mouseY);
+        targetZoom = zooms[next];
+        zoomTime = System.nanoTime();
+        setStatus(Component.translatable("npc_assembler.editor.zoom", Math.round(targetZoom * 100)), false);
+        if (inspector != null) {
+            rebuildInspector();
+        }
+        return true;
+    }
+
+    private static List<BlockCategory> paletteCategories() {
+        List<BlockCategory> shown = new ArrayList<>();
+        for (BlockCategory category : BlockCategory.all()) {
+            if (!category.kinds().isEmpty()) {
+                shown.add(category);
+            }
+        }
+        return shown;
+    }
+
+    private int paletteHeight() {
+        int h = 4;
+        for (BlockCategory category : paletteCategories()) {
+            h += PALETTE_CATEGORY_MARGIN + PALETTE_CATEGORY_H + category.kinds().size() * (PALETTE_ENTRY_H + 6);
+        }
+        return h;
+    }
+
+    private void clampPaletteScroll() {
+        int shown = height - STATUS_H - TOP_H - 20;
+        int max = Math.max(0, paletteHeight() - shown);
+        paletteTarget = Mth.clamp(paletteTarget, 0, max);
+        paletteShown = Mth.clamp(paletteShown, 0, max);
+        paletteScroll = (int) Math.round(paletteShown);
+    }
+
+    private int paletteY(BlockKind wanted) {
+        int y = TOP_H + 24 - paletteScroll;
+        for (BlockCategory category : paletteCategories()) {
+            y += PALETTE_CATEGORY_MARGIN + PALETTE_CATEGORY_H;
+            for (BlockKind kind : category.kinds()) {
+                if (kind == wanted) {
+                    return y;
+                }
+                y += PALETTE_ENTRY_H + 6;
+            }
+        }
+        return y;
+    }
+
+    private Optional<BlockKind> paletteAt(double mouseX, double mouseY) {
+        if (mouseY < TOP_H + 20 || mouseY >= height - STATUS_H) {
+            return Optional.empty();
+        }
+        int y = TOP_H + 24 - paletteScroll;
+        for (BlockCategory category : paletteCategories()) {
+            y += PALETTE_CATEGORY_MARGIN + PALETTE_CATEGORY_H;
+            for (BlockKind kind : category.kinds()) {
+                if (mouseX >= 8 && mouseX < PALETTE_W - 8 && mouseY >= y && mouseY < y + PALETTE_ENTRY_H) {
+                    return Optional.of(kind);
+                }
+                y += PALETTE_ENTRY_H + 6;
+            }
+        }
+        return Optional.empty();
+    }
+
+    private void pickUp(EditorLayout.BlockNode node) {
+        pushUndo();
+        dragOrigin = program.toJson();
+        List<Program> list = node.list();
+        List<Program> tail = list.subList(node.index(), list.size());
+        dragStack = new ArrayList<>(tail);
+        tail.clear();
+        program.loose.removeIf(stack -> stack.blocks.isEmpty());
+        dragOffX = pressX - sx(node.x());
+        dragOffY = pressY - sy(node.y());
+        closeInspector();
+        layout = EditorLayout.of(program);
+    }
+
+    private void pickUpCopy(EditorLayout.BlockNode node) {
+        pushUndo();
+        Program copy = node.block().duplicate();
+        dragStack = new ArrayList<>(List.of(copy));
+        dragOrigin = null;
+        dragOffX = pressX - sx(node.x());
+        dragOffY = pressY - sy(node.y());
+        closeInspector();
+    }
+
+    private void drop(double mouseX, double mouseY) {
+        boolean trash = overTrash(mouseX, mouseY);
+        List<Program> stack = dragStack;
+        String origin = dragOrigin;
+        dragStack = null;
+        dragOrigin = null;
+        if (trash) {
+            markDirty();
+            setStatus(KeyIcons.translate("npc_assembler.editor.deleted"), false);
+            return;
+        }
+        if (mouseX < PALETTE_W) {
+            // dropped back on the side bar: nothing changes (moved blocks go back where they were)
+            if (origin != null) {
+                program = NpcProgram.fromJson(origin);
+            }
+            if (!undo.isEmpty() && undo.peek().equals(program.toJson())) {
+                undo.pop();
+            }
+            layout = EditorLayout.of(program);
+            return;
+        }
+        markDirty();
+        layout = EditorLayout.of(program);
+        Optional<EditorLayout.DropTarget> target = findTarget(mouseX, mouseY, stack);
+        if (target.isPresent()) {
+            target.get().list().addAll(target.get().index(), stack);
+            // click when the block snaps into place (sound npc_assembler:editor.snap, see sounds.json)
+            minecraft.getSoundManager().play(SimpleSoundInstance.forUI(
+                    NpcAssemblerContent.SOUND_SNAP.get(), 1.0F, 0.8F));
+        } else {
+            int x = (int) cx(mouseX - dragOffX);
+            int y = (int) cy(mouseY - dragOffY);
+            program.loose.add(new NpcProgram.LooseStack(x, y, stack));
+        }
+    }
+
+    private Optional<EditorLayout.DropTarget> findTarget(double mouseX, double mouseY) {
+        if (dragStack == null || mouseX < PALETTE_W || overTrash(mouseX, mouseY)) {
+            return Optional.empty(); // nothing opens room for blocks about to be put back or thrown away
+        }
+        return findTarget(mouseX, mouseY, dragStack);
+    }
+
+    private Optional<EditorLayout.DropTarget> findTarget(double mouseX, double mouseY, List<Program> stack) {
+        double topX = cx(mouseX - dragOffX);
+        double topY = cy(mouseY - dragOffY);
+        boolean endsWithCap = !stack.isEmpty() && stack.get(stack.size() - 1).isCap();
+        EditorLayout.DropTarget best = null;
+        double bestDistance = SNAP_DISTANCE * SNAP_DISTANCE;
+        for (EditorLayout.DropTarget target : layout.targets) {
+            if (endsWithCap && target.index() < target.list().size()) {
+                continue;
+            }
+            double dx = topX - target.x();
+            double dy = topY - target.y();
+            double distance = dx * dx + dy * dy;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = target;
+            }
+        }
+        return Optional.ofNullable(best);
+    }
+
+    private void openInspector(Object target) {
+        if (inspector != null && inspector.target == target && docked()) {
+            return;
+        }
+        closeInspector();
+        pushUndo();
+        inspector = new Inspector(this, target);
+        placeInspector();
+        if (inspector != null && docked()) {
+            Optional<int[]> r = blockRect(inspector.target);
+            if (r.isPresent()) {
+                inspector.startOpening(r.get()[0], r.get()[1], r.get()[2], r.get()[3]);
+            }
+        }
+    }
+
+    void closeInspector() {
+        if (inspector != null) {
+            if (docked()) {
+                inspector.startClosing();
+                leaving.add(inspector);
+            } else {
+                inspector.remove();
+            }
+            inspector = null;
+        }
+    }
+
+    private static boolean docked() {
+        return Theme.get().panelDocked != 0;
+    }
+
+    private Optional<int[]> blockRect(Object target) {
+        if (target == Inspector.BASE) {
+            return Optional.of(new int[]{sx(layout.hatX), sy(layout.hatY), Math.round(EditorLayout.BLOCK_W * zoom), Math.round(EditorLayout.HAT_H * zoom)});
+        }
+        for (EditorLayout.BlockNode n : layout.blocks) {
+            if (n.block() == target) {
+                Program block = (Program) target;
+                return Optional.of(new int[]{sx(n.x()), sy(n.y()), Math.round(EditorLayout.width(block) * zoom), Math.round(EditorLayout.height(block) * zoom)});
+            }
+        }
+        return Optional.empty();
+    }
+
+    void rebuildInspector() {
+        if (inspector != null) {
+            inspector.remove();
+            layout = EditorLayout.of(program);
+            placeInspector();
+        }
+    }
+
+    private void placeInspector() {
+        if (docked()) {
+            if (blockRect(inspector.target).isEmpty()) {
+                inspector = null;
+                return;
+            }
+            int margin = Theme.get().panelMargin;
+            inspector.build(width - Inspector.WIDTH - margin, TOP_H + margin);
+            // taller than the room above the bottom bar: it scrolls
+            inspector.setMaxHeight(height - STATUS_H - margin - (TOP_H + margin));
+            return;
+        }
+        int bx;
+        int by;
+        if (inspector.target == Inspector.BASE) {
+            bx = sx(layout.hatX);
+            by = sy(layout.hatY);
+        } else {
+            EditorLayout.BlockNode node = null;
+            for (EditorLayout.BlockNode layoutNode : layout.blocks) {
+                if (layoutNode.block() == inspector.target) {
+                    node = layoutNode;
+                }
+            }
+            if (node == null) {
+                inspector = null;
+                return;
+            }
+            bx = sx(node.x());
+            by = sy(node.y());
+        }
+        int blockW = Math.round((inspector.target instanceof Program pb ? EditorLayout.width(pb) : EditorLayout.BLOCK_W) * zoom);
+        int x = bx + blockW + 10;
+        if (x + Inspector.WIDTH > width - 4) {
+            x = bx - Inspector.WIDTH - 10;
+        }
+        x = Mth.clamp(x, PALETTE_W + 4, width - Inspector.WIDTH - 4);
+        int y = Math.max(TOP_H + 4, by);
+        inspector.build(x, y);
+        int maxY = height - STATUS_H - 4 - inspector.height();
+        if (y > maxY) {
+            inspector.remove();
+            inspector.build(x, Math.max(TOP_H + 4, maxY));
+        }
+    }
+
+    @Override
+    public boolean charTyped(char codePoint, int modifiers) {
+        return popup != null || super.charTyped(codePoint, modifiers);
+    }
+
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (popup != null) {
+            return popup.keyPressed(keyCode);
+        }
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            if (inspector != null) {
+                closeInspector();
+                setFocused(null);
+                return true;
+            }
+            requestClose();
+            return true;
+        }
+        // Undo / redo work everywhere, even while typing in a field (text fields have no undo of their own).
+        // Letters are matched by what the key types, so Ctrl+Z is the Z key on AZERTY keyboards too.
+        if (hasControlDown() && !hasAltDown()) {
+            if (isLetter(keyCode, scanCode, 'z')) {
+                if (hasShiftDown()) {
+                    redo();
+                } else {
+                    undo();
+                }
+                return true;
+            }
+            if (isLetter(keyCode, scanCode, 'y')) {
+                redo();
+                return true;
+            }
+        }
+        if (super.keyPressed(keyCode, scanCode, modifiers)) {
+            return true;
+        }
+        if (getFocused() instanceof EditBox || getFocused() instanceof MultiLineEditBox) {
+            return false;
+        }
+        if (hasControlDown() && isLetter(keyCode, scanCode, 't')) {
+            test();
+            return true;
+        }
+        if (hasControlDown() && isLetter(keyCode, scanCode, 's')) {
+            if (hasShiftDown()) {
+                saveFile(); // Ctrl+Shift+S: save the NPC to a file on the computer
+            } else {
+                save();
+            }
+            return true;
+        }
+        if ((keyCode == GLFW.GLFW_KEY_DELETE || keyCode == GLFW.GLFW_KEY_BACKSPACE)
+                && inspector != null && inspector.target instanceof Program block) {
+            deleteBlock(block);
+            return true;
+        }
+        return false;
+    }
+
+    private void deleteBlock(Program block) {
+        for (EditorLayout.BlockNode node : layout.blocks) {
+            if (node.block() == block) {
+                pushUndo();
+                node.list().remove(node.index());
+                program.loose.removeIf(stack -> stack.blocks.isEmpty());
+                closeInspector();
+                markDirty();
+                setStatus(KeyIcons.translate("npc_assembler.editor.deleted"), false);
+                return;
+            }
+        }
+    }
+
+    private void save() {
+        program.info.boxHeight = DialogHud.measure(program);
+        ClientPacketDistributor.sendProgram(false, entityId, program.save());
+        dirty = false;
+        setStatus(Component.translatable("npc_assembler.editor.saved"), false);
+    }
+
+    private void test() {
+        program.info.boxHeight = DialogHud.measure(program);
+        ClientPacketDistributor.sendProgram(true, entityId, program.save());
+    }
+
+    void removeNpc() {
+        ClientPacketDistributor.sendToServer(new ServerboundRemoveNpc(entityId));
+        dirty = false;
+        onClose();
+    }
+
+    private static final String FILE_EXTENSION = ".npcassembler.json";
+
+    private void toggleFileMenu() {
+        menuOpen = !menuOpen;
+        templatesOpen = false;
+    }
+
+    // Runs replace after a warning popup (still undoable). No warning when nothing was built yet.
+    private void confirmReplace(Runnable replace) {
+        if (program.isBlankOrDefault()) {
+            replace.run();
+            return;
+        }
+        showPopup(Popup.of(Component.translatable("npc_assembler.editor.replace_warning"))
+                .danger(Component.translatable("npc_assembler.editor.replace"), replace)
+                .button(Component.translatable("npc_assembler.editor.cancel"), null));
+    }
+
+    private void loadTemplate(NpcTemplates.TemplateEntry template) {
+        NpcProgram loaded = template.program().copy();
+        Component name = Component.translatable(template.name());
+        confirmReplace(() -> {
+            pushUndo();
+            program.script = loaded.script;
+            program.loose = loaded.loose;
+            program.baseX = loaded.baseX;
+            program.baseY = loaded.baseY;
+            closeInspector();
+            markDirty();
+            setStatus(KeyIcons.translate("npc_assembler.editor.template_loaded", name.getString()), false);
+        });
+    }
+
+    private Path filesFolder() throws IOException {
+        Path dir = minecraft.gameDirectory.toPath().resolve("npc_assembler");
+        Files.createDirectories(dir);
+        return dir;
+    }
+
+    private void saveFile() {
+        if (minecraft == null) {
+            return;
+        }
+        try {
+            String name = program.info.name.replaceAll("[^A-Za-z0-9_ -]", "").trim();
+            Path suggested = filesFolder().resolve((name.isEmpty() ? "npc" : name) + FILE_EXTENSION);
+            // no filter patterns: on macOS tinyfd turns them into "of type" extensions and then
+            // no file can be selected. The extension is appended below anyway
+            String chosen = TinyFileDialogs.tinyfd_saveFileDialog(
+                    Component.translatable("npc_assembler.editor.save_file").getString(), suggested.toString(),
+                    null, null);
+            if (chosen == null) {
+                return;
+            }
+            if (!chosen.toLowerCase(Locale.ROOT).endsWith(FILE_EXTENSION)) {
+                if (chosen.toLowerCase(Locale.ROOT).endsWith(".json")) {
+                    chosen = chosen.substring(0, chosen.length() - 5);
+                }
+                chosen += FILE_EXTENSION;
+            }
+            Path path = Path.of(chosen);
+            Files.writeString(path, program.toJson());
+            setStatus(Component.translatable("npc_assembler.editor.file_saved", path.getFileName().toString()), false);
+        } catch (Exception | LinkageError e) {
+            NpcAssembler.LOGGER.warn("Could not save the NPC file", e);
+            setStatus(Component.translatable("npc_assembler.editor.file_save_failed"), true);
+        }
+    }
+
+    private void loadFile() {
+        if (minecraft == null) {
+            return;
+        }
+        try {
+            // no filter patterns: on macOS tinyfd turns them into "of type" extensions and then
+            // no file can be selected at all, so any file stays selectable here
+            String chosen = TinyFileDialogs.tinyfd_openFileDialog(
+                    Component.translatable("npc_assembler.editor.load_file").getString(),
+                    filesFolder() + File.separator, null, null, false);
+            if (chosen == null) {
+                return;
+            }
+            Path path = Path.of(chosen);
+            NpcProgram loaded = NpcProgram.fromJson(Files.readString(path));
+            confirmReplace(() -> {
+                pushUndo();
+                program = loaded;
+                closeInspector();
+                markDirty();
+                setStatus(KeyIcons.translate("npc_assembler.editor.file_loaded", path.getFileName().toString()), false);
+            });
+        } catch (Exception | LinkageError e) {
+            NpcAssembler.LOGGER.warn("Could not load the NPC file", e);
+            setStatus(Component.translatable("npc_assembler.editor.file_load_failed"), true);
+        }
+    }
+
+    private void undo() {
+        if (undo.isEmpty()) {
+            return;
+        }
+        redo.push(program.toJson());
+        program = NpcProgram.fromJson(undo.pop());
+        closeInspector();
+        setFocused(null);
+        markDirty();
+    }
+
+    private void redo() {
+        if (redo.isEmpty()) {
+            return;
+        }
+        undo.push(program.toJson());
+        program = NpcProgram.fromJson(redo.pop());
+        closeInspector();
+        setFocused(null);
+        markDirty();
+    }
+
+    static boolean isLetter(int keyCode, int scanCode, char letter) {
+        String name = GLFW.glfwGetKeyName(keyCode, scanCode);
+        if (name != null && name.length() == 1) {
+            return Character.toLowerCase(name.charAt(0)) == letter;
+        }
+        return keyCode == GLFW.GLFW_KEY_A + (letter - 'a');
+    }
+
+    public void requestClose() {
+        if (dirty) {
+            showPopup(Popup.of(Component.translatable("npc_assembler.editor.unsaved"))
+                    .danger(Component.translatable("npc_assembler.editor.discard_close"), this::onClose)
+                    .button(Component.translatable("npc_assembler.editor.cancel"), null));
+            return;
+        }
+        onClose();
+    }
+
+    void showPopup(Popup next) {
+        popup = next;
+        menuOpen = false;
+        setFocused(null);
+        next.onClose(() -> popup = null);
+        next.layout(font, width, height);
+    }
+
+    private void setStatus(Component text, boolean warning) {
+        status = text;
+        statusWarning = warning;
+        statusTime = System.currentTimeMillis();
+    }
+}

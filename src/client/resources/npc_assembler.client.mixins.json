@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "net.to0pa.npc_assembler.client.mixin",
+  "compatibilityLevel": "${java}",
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "mixinextras": {
+    "minVersion": "0.5.5"
+  }
+}

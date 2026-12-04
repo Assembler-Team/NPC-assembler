@@ -1,0 +1,37 @@
+{
+  "name": "npc_assembler.template.simple_choices",
+  "format": 1,
+  "info": {},
+  "script": [
+    {
+      "type": "dialog",
+      "pages": [
+        "$<npc_assembler.template.simple_choices.hello, ${player}>"
+      ],
+      "answers": [
+        {
+          "text": "$<npc_assembler.template.simple_choices.of_course>",
+          "body": [
+            {
+              "type": "dialog",
+              "pages": [
+                "$<npc_assembler.template.simple_choices.thanks>"
+              ]
+            }
+          ]
+        },
+        {
+          "text": "$<npc_assembler.template.simple_choices.not_now>",
+          "body": [
+            {
+              "type": "dialog",
+              "pages": [
+                "$<npc_assembler.template.simple_choices.maybe_later>"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

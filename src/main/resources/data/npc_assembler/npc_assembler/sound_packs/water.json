@@ -1,0 +1,1 @@
+{ "name": "npc_assembler.sound_pack.water", "icon": "minecraft:water_bucket", "sound": "minecraft:entity.turtle.swim", "volume": 0.6, "pitch": 1.0, "pitch_range": 0.2, "every": 2, "order": 30 }

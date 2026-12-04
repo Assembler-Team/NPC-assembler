@@ -1,0 +1,66 @@
+{
+  "name": "npc_assembler.template.item_quest",
+  "format": 1,
+  "info": {},
+  "script": [
+    {
+      "type": "dialog",
+      "pages": [
+        "$<npc_assembler.template.item_quest.hello, ${player}>"
+      ]
+    },
+    {
+      "type": "item_request",
+      "id": "quest_item_request",
+      "item": {
+        "id": "minecraft:emerald",
+        "count": 5
+      },
+      "consume": true,
+      "limit": 1,
+      "ok": [
+        {
+          "type": "dialog",
+          "pages": [
+            "$<npc_assembler.template.item_quest.thanks>"
+          ]
+        }
+      ],
+      "not_ok": [
+        {
+          "type": "dialog",
+          "pages": [
+            "$<npc_assembler.template.item_quest.come_back>"
+          ]
+        },
+        {
+          "type": "end"
+        }
+      ],
+      "done": [
+        {
+          "type": "dialog",
+          "pages": [
+            "$<npc_assembler.template.item_quest.again>"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "reward",
+      "id": "quest_reward",
+      "item": {
+        "id": "minecraft:diamond"
+      },
+      "limit": 1,
+      "given": [
+        {
+          "type": "dialog",
+          "pages": [
+            "$<npc_assembler.template.item_quest.enjoy>"
+          ]
+        }
+      ]
+    }
+  ]
+}

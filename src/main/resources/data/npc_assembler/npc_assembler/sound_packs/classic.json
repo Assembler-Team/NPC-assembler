@@ -1,0 +1,10 @@
+{
+  "name": "npc_assembler.sound_pack.classic",
+  "icon": "minecraft:note_block",
+  "sound": "npc_assembler:dialog.type",
+  "volume": 0.6,
+  "pitch": 1.0,
+  "pitch_range": 0.2,
+  "every": 2,
+  "order": 0
+}
