@@ -30,9 +30,17 @@ public final class NpcBehavior {
     private static final double LOOK_RANGE = 8.0;
     private static final float HEAD_LIMIT = 75.0F;
     private static final float TURN_SPEED = 15.0F;
+    private static final double HOME_DISTANCE = 1.5;
+    private static final int HOME_WANDER_RADIUS = 12;
+    private static final double HOME_WANDER_RETURN_DISTANCE = 6.0;
+    private static final long HOME_RETRY_COOLDOWN = 200L;
+
+    private record HomeRetry(int x, int y, int z, long until) {}
 
     // Client-side look modes of known NPCs (sent by the server). Weak keys forget entities that leave the world.
     private static final Map<Entity, LookMode> CLIENT_LOOK_MODES = new WeakHashMap<>();
+    // Server-side cooldown after a home position could not be reached, keyed weakly so unloaded entities are forgotten.
+    private static final Map<Entity, HomeRetry> HOME_RETRIES = new WeakHashMap<>();
 
     private NpcBehavior() {}
 
@@ -40,7 +48,9 @@ public final class NpcBehavior {
         if (entity instanceof Mob mob) {
             mob.setNoAi(info.disableAi);
             mob.setPersistenceRequired(); // never despawn
+            syncHomeRestriction(mob, info);
         }
+        HOME_RETRIES.remove(entity);
         entity.setInvulnerable(info.invulnerable);
         entity.setSilent(info.silent);
         if (info.hasEquipment && entity instanceof LivingEntity living) {
@@ -81,7 +91,11 @@ public final class NpcBehavior {
     public static void clear(Entity entity, NpcInfo info) {
         if (entity instanceof Mob mob) {
             mob.setNoAi(false);
+            if (!mob.isLeashed()) {
+                mob.clearRestriction();
+            }
         }
+        HOME_RETRIES.remove(entity);
         entity.setInvulnerable(false);
         entity.setSilent(false);
         if (entity instanceof ArmorStand stand) {
@@ -128,20 +142,71 @@ public final class NpcBehavior {
         npc.yBodyRotO = npc.yRotO;
     }
 
-    private static final double HOME_DISTANCE = 1.5;
+    // Keeps vanilla's built-in home restriction aligned with the NPC's home so wandering AI strolls around it.
+    private static void syncHomeRestriction(Mob mob, NpcInfo info) {
+        if (mob.isLeashed()) {
+            return;
+        }
+        if (info.hasHome && info.returnHome && !info.disableAi) {
+            BlockPos center = mob.getRestrictCenter();
+            if (!mob.hasRestriction() || mob.getRestrictRadius() != HOME_WANDER_RADIUS
+                    || center.getX() != info.homeX || center.getY() != info.homeY || center.getZ() != info.homeZ) {
+                mob.restrictTo(new BlockPos(info.homeX, info.homeY, info.homeZ), HOME_WANDER_RADIUS);
+            }
+        } else if (mob.hasRestriction()) {
+            mob.clearRestriction();
+        }
+    }
+
+    private static boolean isHomeRetryCoolingDown(Entity npc, NpcInfo info) {
+        HomeRetry retry = HOME_RETRIES.get(npc);
+        if (retry == null) {
+            return false;
+        }
+        if (retry.x != info.homeX || retry.y != info.homeY || retry.z != info.homeZ
+                || npc.level().getGameTime() >= retry.until) {
+            HOME_RETRIES.remove(npc);
+            return false;
+        }
+        return true;
+    }
+
+    private static void recordHomeRetry(Entity npc, NpcInfo info) {
+        HOME_RETRIES.put(npc, new HomeRetry(info.homeX, info.homeY, info.homeZ,
+                npc.level().getGameTime() + HOME_RETRY_COOLDOWN));
+    }
+
+    private static boolean needsReturnHome(LivingEntity npc, NpcInfo info) {
+        if (npc instanceof Mob mob && mob.isLeashed()) {
+            return false;
+        }
+        if (!info.disableAi && npc instanceof Mob mob) {
+            // Wandering mobs roam freely inside their vanilla restriction radius and only walk back if outside it.
+            return mob.hasRestriction() && !mob.isWithinRestriction();
+        }
+        return npc.position().distanceToSqr(info.homeX + 0.5, info.homeY, info.homeZ + 0.5)
+                > HOME_DISTANCE * HOME_DISTANCE;
+    }
 
     public static void tick(LivingEntity npc, NpcInfo info) {
         if (NpcWalks.isWalking(npc)) {
             return; // faces where it walks
         }
-        if (info.disableAi && npc instanceof Mob mob && !mob.isNoAi()) {
-            // e.g. reloaded in the middle of a walk, when No AI was temporarily off
-            mob.setNoAi(true);
+        if (npc instanceof Mob mob) {
+            if (info.disableAi && !mob.isNoAi()) {
+                // e.g. reloaded in the middle of a walk, when No AI was temporarily off
+                mob.setNoAi(true);
+            }
+            syncHomeRestriction(mob, info);
         }
         if (info.hasHome && info.returnHome && npc.tickCount % 40 == 0 && DialogManager.talkingTo(npc).isEmpty()
-                && npc.position().distanceToSqr(info.homeX + 0.5, info.homeY, info.homeZ + 0.5) > HOME_DISTANCE * HOME_DISTANCE) {
-            NpcWalks.start(npc, new BlockPos(info.homeX, info.homeY, info.homeZ), null, 1.0);
-            return;
+                && needsReturnHome(npc, info) && !isHomeRetryCoolingDown(npc, info)) {
+            double arrivalRadius = !info.disableAi && npc instanceof Mob ? HOME_WANDER_RETURN_DISTANCE : 0.0;
+            NpcWalks.returnHome(npc, new BlockPos(info.homeX, info.homeY, info.homeZ), arrivalRadius,
+                    () -> recordHomeRetry(npc, info));
+            if (NpcWalks.isWalking(npc)) {
+                return;
+            }
         }
         Player target = DialogManager.talkingTo(npc).orElseGet(() -> npc.level().getNearestPlayer(npc, LOOK_RANGE));
         LookMode mode = info.lookMode;
