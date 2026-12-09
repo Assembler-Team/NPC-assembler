@@ -11,6 +11,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
 import net.to0pa.npc_assembler.impl.backport.mannequin.Mannequin;
 import net.to0pa.npc_assembler.impl.block.LookMode;
 import net.to0pa.npc_assembler.impl.block.NameDisplay;
@@ -39,6 +40,11 @@ public final class NpcBehavior {
 
     // Client-side look modes of known NPCs (sent by the server). Weak keys forget entities that leave the world.
     private static final Map<Entity, LookMode> CLIENT_LOOK_MODES = new WeakHashMap<>();
+    // Server-side: points NPCs look at for a while instead of their normal look (World blocks). Weak keys too.
+    private static final Map<Entity, LookTarget> LOOK_TARGETS = new WeakHashMap<>();
+
+    private record LookTarget(Vec3 point, long untilGameTime) {}
+
     // Server-side cooldown after a home position could not be reached, keyed weakly so unloaded entities are forgotten.
     private static final Map<Entity, HomeRetry> HOME_RETRIES = new WeakHashMap<>();
 
@@ -142,6 +148,39 @@ public final class NpcBehavior {
         npc.yBodyRotO = npc.yRotO;
     }
 
+    /**
+     * Turns the NPC towards {@code point} right away and keeps it looking there for {@code ticks} ticks,
+     * whatever its look mode, then its normal look takes over again.
+     */
+    public static void lookAt(Entity npc, Vec3 point, int ticks) {
+        face(npc, point);
+        LOOK_TARGETS.put(npc, new LookTarget(point, npc.level().getGameTime() + ticks));
+    }
+
+    public static void stopLookingAt(Entity npc) {
+        LOOK_TARGETS.remove(npc);
+    }
+
+    // Turns the whole NPC (body and head) to the point.
+    private static void face(Entity npc, Vec3 point) {
+        double dx = point.x - npc.getX();
+        double dz = point.z - npc.getZ();
+        double dy = point.y - npc.getEyeY();
+        float yaw = (float) (Mth.atan2(dz, dx) * Mth.RAD_TO_DEG) - 90.0F;
+        float pitch = (float) -(Mth.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * Mth.RAD_TO_DEG);
+        npc.setYRot(yaw);
+        npc.setYHeadRot(yaw);
+        if (npc instanceof ArmorStand stand) {
+            stand.setYBodyRot(yaw);
+            stand.setHeadPose(new Rotations(pitch, 0, 0));
+            return;
+        }
+        if (npc instanceof LivingEntity living) {
+            living.setYBodyRot(yaw);
+        }
+        npc.setXRot(pitch);
+    }
+
     // Keeps vanilla's built-in home restriction aligned with the NPC's home so wandering AI strolls around it.
     private static void syncHomeRestriction(Mob mob, NpcInfo info) {
         if (mob.isLeashed()) {
@@ -198,6 +237,14 @@ public final class NpcBehavior {
                 mob.setNoAi(true);
             }
             syncHomeRestriction(mob, info);
+        }
+        LookTarget lookTarget = LOOK_TARGETS.get(npc);
+        if (lookTarget != null) {
+            if (npc.level().getGameTime() < lookTarget.untilGameTime()) {
+                face(npc, lookTarget.point());
+                return;
+            }
+            LOOK_TARGETS.remove(npc);
         }
         if (info.hasHome && info.returnHome && npc.tickCount % 40 == 0 && DialogManager.talkingTo(npc).isEmpty()
                 && needsReturnHome(npc, info) && !isHomeRetryCoolingDown(npc, info)) {

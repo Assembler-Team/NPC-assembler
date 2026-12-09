@@ -2,10 +2,13 @@ package net.to0pa.npc_assembler.impl.server;
 
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import net.to0pa.npc_assembler.NpcAssembler;
 import net.to0pa.npc_assembler.api.NpcProgram;
 import net.to0pa.npc_assembler.impl.block.NpcInfo;
@@ -18,7 +21,9 @@ import net.to0pa.npc_assembler.impl.npc.NpcHolder;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.Optional;
+import java.util.WeakHashMap;
 
 // Handles packets sent by clients, on the server thread.
 @ApiStatus.Internal
@@ -76,6 +81,29 @@ public final class ServerPacketHandler {
             });
         }
     }
+
+    // Choose position mode: remember where the player stands, then teleport them back there when it ends.
+    public static void pickPosition(ServerboundPickPosition packet, ServerPlayer player) {
+        if (packet.start()) {
+            if (player.canUseGameMasterBlocks()) {
+                PICK_STARTS.put(player, new PickStart(player.level().dimension(), player.position(), player.getYRot(), player.getXRot()));
+            }
+            return;
+        }
+        PickStart start = PICK_STARTS.remove(player);
+        if (start == null || !start.dimension().equals(player.level().dimension())) {
+            return;
+        }
+        player.stopRiding();
+        player.setDeltaMovement(Vec3.ZERO);
+        player.fallDistance = 0;
+        player.connection.teleport(start.pos().x, start.pos().y, start.pos().z, start.yRot(), start.xRot());
+    }
+
+    private record PickStart(ResourceKey<Level> dimension, Vec3 pos, float yRot, float xRot) {}
+
+    // weak keys: a player who leaves while choosing is dropped with their ServerPlayer
+    private static final Map<ServerPlayer, PickStart> PICK_STARTS = new WeakHashMap<>();
 
     public static void chooseAnswer(ServerboundChooseAnswer packet, ServerPlayer player) {
         DialogManager.choose(player, packet.sequence(), packet.answer());

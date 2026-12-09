@@ -18,6 +18,8 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.to0pa.npc_assembler.NpcAssembler;
 import net.to0pa.npc_assembler.api.NpcProgram;
 import net.to0pa.npc_assembler.api.Program;
@@ -66,6 +68,13 @@ public final class Inspector implements BlockPanel {
     private Consumer<GuiGraphics> swatch = graphics -> {
     };
     private boolean removeArmed;
+    // Folded category titles (translation keys), kept while the game runs.
+    private static final Set<String> COLLAPSED = new HashSet<>();
+    // While inside a folded category: where its content started, to drop it at the next category.
+    private int foldedFrom = -1;
+    private int foldedWidgets;
+    private int foldedLabels;
+    private Consumer<GuiGraphics> foldedSwatch;
 
     private enum BaseMenu {MAIN, CHAT, ENTITY}
 
@@ -128,6 +137,7 @@ public final class Inspector implements BlockPanel {
         swatch = graphics -> {
         };
         cursorY = y + PAD;
+        foldedFrom = -1;
 
         boolean submenu = target == BASE && baseMenu != BaseMenu.MAIN;
         Component title;
@@ -161,6 +171,7 @@ public final class Inspector implements BlockPanel {
                 warning(Component.literal(error.toString()));
             }
         }
+        endCategory();
         height = cursorY - y + PAD - GAP;
         home.clear();
         for (AbstractWidget widget : widgets) {
@@ -468,6 +479,16 @@ public final class Inspector implements BlockPanel {
         });
         here.active = npcEntity != null;
         add(here);
+        cursorY += FIELD_H + 2 + GAP;
+        // closes the editor until a block is clicked; home is the space on top of it
+        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2,
+                Component.translatable("npc_assembler.editor.walk_choose"), text ->
+                PositionPicker.start(screen, PositionPicker.Mode.WALK, clicked -> {
+                    screen.pushUndo();
+                    BlockPos above = clicked.above();
+                    info.setHome(above.getX(), above.getY(), above.getZ());
+                    screen.markEdited();
+                })));
         cursorY += FIELD_H + 2 + GAP;
         toggle("npc_assembler.editor.return_home", info.returnHome, text -> info.returnHome = text);
         toggle("npc_assembler.editor.relative", info.relative, text -> setRelative(info, text));
@@ -960,6 +981,10 @@ public final class Inspector implements BlockPanel {
                 walk.x += sign * info.homeX;
                 walk.y += sign * info.homeY;
                 walk.z += sign * info.homeZ;
+            } else if (block instanceof WorldBlock worldBlock) {
+                worldBlock.x += sign * info.homeX;
+                worldBlock.y += sign * info.homeY;
+                worldBlock.z += sign * info.homeZ;
             }
         });
         info.relative = relative;
@@ -993,19 +1018,16 @@ public final class Inspector implements BlockPanel {
             add(fields[i]);
         }
         cursorY += FIELD_H + GAP;
-        add(new EditorSkin.SkinnedButton("button", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.walk_here"), text -> {
-            var player = Minecraft.getInstance().player;
-            if (player == null) {
-                return;
-            }
-            screen.pushUndo();
-            BlockPos here = walkPosition(screen.program(), player.blockPosition());
-            walk.x = here.getX();
-            walk.y = here.getY();
-            walk.z = here.getZ();
-            screen.markEdited();
-            screen.rebuildInspector();
-        }));
+        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.walk_choose"), text ->
+                // closes the editor until a block is clicked; the NPC walks to the space on top of it
+                PositionPicker.start(screen, PositionPicker.Mode.WALK, clicked -> {
+                    screen.pushUndo();
+                    BlockPos here = walkPosition(screen.program(), clicked.above());
+                    walk.x = here.getX();
+                    walk.y = here.getY();
+                    walk.z = here.getZ();
+                    screen.markEdited();
+                })));
         cursorY += FIELD_H + 2 + GAP;
         category("npc_assembler.editor.category.options");
         toggle("npc_assembler.editor.walk_teleport", walk.teleport, text -> {
@@ -1033,6 +1055,76 @@ public final class Inspector implements BlockPanel {
             toggle("npc_assembler.editor.walk_wait", walk.waitArrival, value -> walk.waitArrival = value);
         }
         toggle("npc_assembler.editor.walk_return", walk.returnAfter, value -> walk.returnAfter = value);
+    }
+
+    void buildRandomOutput(RandomOutput block) {
+        label(Component.translatable("npc_assembler.editor.random_output_help"));
+        Component countLabel = Component.translatable("npc_assembler.editor.random_output_count", block.branchCount(), RandomOutput.MAX_OUTPUTS);
+        labels.add(new Label(countLabel, x + PAD, cursorY + 4, Theme.get().panelText));
+        int bx = x + WIDTH - PAD - 2 * 18 + 2;
+        add(small(bx, "plus", "npc_assembler.editor.random_output_add", block.canAddOutput(), () -> {
+            screen.pushUndo();
+            block.addOutput();
+        }));
+        add(small(bx + 18, "minus", "npc_assembler.editor.random_output_remove", block.canRemoveOutput(), () -> {
+            screen.pushUndo();
+            block.removeOutput();
+        }));
+        cursorY += 18 + GAP;
+    }
+
+    // The X Y Z fields of a World block, with a button that fills in the block the player looks at.
+    void buildWorldPosition(WorldBlock block) {
+        Font font = screen.font();
+        category("npc_assembler.editor.category.target_block");
+        caption(screen.program().info.relative ? "npc_assembler.editor.walk_offset" : "npc_assembler.editor.walk_position");
+        int third = (WIDTH - PAD * 4) / 3;
+        int[] values = {block.x, block.y, block.z};
+        for (int i = 0; i < 3; i++) {
+            int axis = i;
+            EditBox field = new EditorSkin.Field(font, x + PAD + (third + PAD) * i, cursorY, third, FIELD_H, Component.empty());
+            field.setMaxLength(9);
+            field.setValue(Integer.toString(values[i]));
+            field.setResponder(text -> parseInt(text, newValue -> {
+                switch (axis) {
+                    case 0 -> block.x = newValue;
+                    case 1 -> block.y = newValue;
+                    default -> block.z = newValue;
+                }
+            }));
+            add(field);
+        }
+        cursorY += FIELD_H + GAP;
+        // closes the editor until a block is clicked, like the Walk block's Choose position
+        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2,
+                Component.translatable("npc_assembler.editor.walk_choose"), text ->
+                PositionPicker.start(screen, PositionPicker.Mode.BLOCK, clicked -> {
+                    screen.pushUndo();
+                    BlockPos here = walkPosition(screen.program(), clicked);
+                    block.x = here.getX();
+                    block.y = here.getY();
+                    block.z = here.getZ();
+                    screen.markEdited();
+                })));
+        cursorY += FIELD_H + 2 + GAP;
+    }
+
+    static final double LOOK_REACH = 64.0;
+
+    // The block under the player's crosshair (entities ignored, up to 64 blocks), else the player's position.
+    static void setToLookedAtBlock(NpcProgram program, WorldBlock block) {
+        var player = Minecraft.getInstance().player;
+        if (player == null) {
+            return;
+        }
+        BlockPos here = player.blockPosition();
+        if (player.pick(LOOK_REACH, 1.0F, false) instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+            here = hit.getBlockPos();
+        }
+        here = walkPosition(program, here);
+        block.x = here.getX();
+        block.y = here.getY();
+        block.z = here.getZ();
     }
 
     private static String formatSpeed(double speed) {
@@ -1304,15 +1396,48 @@ public final class Inspector implements BlockPanel {
 
     @Override
     public void category(String key) {
+        endCategory();
         if (cursorY != contentTop) {
             cursorY += 4 + CATEGORY_MARGIN;
         }
         Component text = Component.translatable(key).withStyle(ChatFormatting.BOLD);
         int ty = cursorY;
-        labels.add(new Label(text, x + PAD, ty, Theme.get().panelText));
-        int lineX = x + PAD + screen.font().width(text) + 4;
+        boolean collapsed = COLLAPSED.contains(key);
+        // the arrow and the whole title row fold the category's content away
+        add(new EditorSkin.FoldButton(x + PAD, ty - 1, WIDTH - PAD * 2, 10, text, collapsed, button -> {
+            if (!COLLAPSED.remove(key)) {
+                COLLAPSED.add(key);
+            }
+            screen.rebuildInspector();
+        }));
+        int textX = x + PAD + EditorSkin.FoldButton.ARROW_SIZE + 3;
+        labels.add(new Label(text, textX, ty, Theme.get().panelText));
+        int lineX = textX + screen.font().width(text) + 4;
         swatch = swatch.andThen(graphics -> graphics.fill(lineX, ty + 4, x + WIDTH - PAD, ty + 5, Theme.get().panelText));
         cursorY += 14;
+        if (collapsed) {
+            // what the builder adds until the next category is dropped again by endCategory
+            foldedFrom = cursorY;
+            foldedWidgets = widgets.size();
+            foldedLabels = labels.size();
+            foldedSwatch = swatch;
+        }
+    }
+
+    // Drops the content of a folded category, once the builder has moved past it.
+    private void endCategory() {
+        if (foldedFrom < 0) {
+            return;
+        }
+        while (widgets.size() > foldedWidgets) {
+            screen.removePanelWidget(widgets.remove(widgets.size() - 1));
+        }
+        while (labels.size() > foldedLabels) {
+            labels.remove(labels.size() - 1);
+        }
+        swatch = foldedSwatch;
+        cursorY = foldedFrom;
+        foldedFrom = -1;
     }
 
     @Override

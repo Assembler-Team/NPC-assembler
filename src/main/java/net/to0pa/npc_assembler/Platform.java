@@ -1,5 +1,6 @@
 package net.to0pa.npc_assembler;
 
+import com.mojang.authlib.GameProfile;
 import com.mojang.serialization.Codec;
 import net.minecraft.core.Registry;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -7,6 +8,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.entity.EntityType;
@@ -138,4 +140,11 @@ public interface Platform {
      * derive a unique id from it, the others ignore it (same pattern as the packet registration).
      */
     void registerServerDataReloadListener(Class<?> listenerOwner, Consumer<ResourceManager> listener);
+
+    /**
+     * The loader's fake player with {@code profile} in {@code level}, so the World blocks can click, place
+     * and break blocks the way a player would (protection mods recognize it as a fake player).
+     * It is shared: set its position and hand before each use.
+     */
+    ServerPlayer fakePlayer(ServerLevel level, GameProfile profile);
 }

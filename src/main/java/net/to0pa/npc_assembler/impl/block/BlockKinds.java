@@ -30,6 +30,10 @@ public final class BlockKinds {
     public static final BlockKind EDIT_EQUIPMENT = builtin("edit_equipment", EditEquipment::read, EditEquipment::createDefault, BlockCategories.BASIC);
     public static final BlockKind EDIT_DATA = builtin("edit_data", EditData::read, EditData::createDefault, BlockCategories.DATA);
     public static final BlockKind DATA_CONDITION = builtin("data_condition", DataCondition::read, DataCondition::createDefault, BlockCategories.DATA);
+    public static final BlockKind RANDOM_OUTPUT = builtin("random_output", RandomOutput::read, RandomOutput::createDefault, BlockCategories.ADVANCED);
+    public static final BlockKind WORLD_INTERACTION = builtin("world_interaction", WorldInteraction::read, WorldInteraction::createDefault, BlockCategories.WORLD);
+    public static final BlockKind PLACE_BLOCK = builtin("place_block", PlaceBlock::read, PlaceBlock::createDefault, BlockCategories.WORLD);
+    public static final BlockKind DESTROY_BLOCK = builtin("destroy_block", DestroyBlock::read, DestroyBlock::createDefault, BlockCategories.WORLD);
 
     private BlockKinds() {}
 

@@ -9,6 +9,9 @@ import org.jspecify.annotations.Nullable;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.Registry;
 import net.minecraft.resources.ResourceKey;
+import com.mojang.authlib.GameProfile;
+import net.minecraftforge.common.util.FakePlayerFactory;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraftforge.common.MinecraftForge;
@@ -229,6 +232,11 @@ public class ForgePlatformImpl implements Platform {
                 listener.accept(resourceManager);
             }
         };
+    }
+
+    @Override
+    public ServerPlayer fakePlayer(ServerLevel level, GameProfile profile) {
+        return FakePlayerFactory.get(level, profile);
     }
 }
 *///?}

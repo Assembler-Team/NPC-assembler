@@ -313,6 +313,95 @@ public final class BuiltinEditors {
                 }
             }
         });
+        // skin: block_random_output.png and its C-shape pieces (the default texture path)
+        BlockEditors.register(BlockKinds.RANDOM_OUTPUT, new BlockEditor<RandomOutput>() {
+            @Override
+            public String summary(RandomOutput block, NpcProgram program) {
+                return Component.translatable("npc_assembler.editor.random_output_summary", block.branchCount()).getString();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, RandomOutput block) {
+                ((Inspector) panel).buildRandomOutput(block);
+            }
+        });
+        BlockEditors.register(BlockKinds.WORLD_INTERACTION, new BlockEditor<WorldInteraction>() {
+            @Override
+            public String summary(WorldInteraction block, NpcProgram program) {
+                return Component.translatable(block.click.translationKey()).getString() + " " + position(block, program);
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, WorldInteraction block) {
+                ((Inspector) panel).buildWorldPosition(block);
+                panel.category("npc_assembler.editor.category.options");
+                panel.choice("npc_assembler.editor.world_click", List.of(WorldInteraction.Click.values()), block.click,
+                        value -> Component.translatable(value.translationKey()), value -> block.click = value);
+                panel.label(Component.translatable("npc_assembler.editor.world_click_help"));
+                worldRows(panel, block);
+            }
+
+            @Override
+            public void onCreated(WorldInteraction block) {
+                aimAtLookedAtBlock(block);
+            }
+        });
+        BlockEditors.register(BlockKinds.PLACE_BLOCK, new BlockEditor<PlaceBlock>() {
+            @Override
+            public String summary(PlaceBlock block, NpcProgram program) {
+                String what = block.useHeldItem ? Component.translatable("npc_assembler.editor.place_held_summary").getString() : shortId(block.block.id);
+                return what + " " + position(block, program);
+            }
+
+            @Override
+            public boolean warning(PlaceBlock block, NpcProgram program) {
+                return !block.isValid();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, PlaceBlock block) {
+                ((Inspector) panel).buildWorldPosition(block);
+                panel.category("npc_assembler.editor.category.options");
+                panel.toggle("npc_assembler.editor.place_use_held", block.useHeldItem, value -> {
+                    block.useHeldItem = value;
+                    panel.rebuild();
+                });
+                if (!block.useHeldItem) {
+                    panel.itemField("npc_assembler.editor.place_block_item", block.block);
+                    if (!block.isValid()) {
+                        panel.warning(Component.translatable("npc_assembler.editor.place_not_block"));
+                    }
+                }
+                panel.toggle("npc_assembler.editor.place_replace", block.replace, value -> block.replace = value);
+                worldRows(panel, block);
+            }
+
+            @Override
+            public void onCreated(PlaceBlock block) {
+                aimAtLookedAtBlock(block);
+            }
+        });
+        BlockEditors.register(BlockKinds.DESTROY_BLOCK, new BlockEditor<DestroyBlock>() {
+            @Override
+            public String summary(DestroyBlock block, NpcProgram program) {
+                return position(block, program);
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, DestroyBlock block) {
+                ((Inspector) panel).buildWorldPosition(block);
+                panel.category("npc_assembler.editor.category.options");
+                panel.choice("npc_assembler.editor.destroy_speed", List.of(DestroyBlock.Speed.values()), block.speed,
+                        value -> Component.translatable(value.translationKey()), value -> block.speed = value);
+                panel.toggle("npc_assembler.editor.destroy_drops", block.drops, value -> block.drops = value);
+                worldRows(panel, block);
+            }
+
+            @Override
+            public void onCreated(DestroyBlock block) {
+                aimAtLookedAtBlock(block);
+            }
+        });
         BlockEditors.register(BlockKinds.END, new BlockEditor<End>() {
             @Override
             public void buildPanel(BlockPanel panel, End block) {
@@ -337,6 +426,31 @@ public final class BuiltinEditors {
             panel.warning(Component.translatable("npc_assembler.editor.unknown_help", block.type()));
         }
     };
+
+    // The options every World block shares: look and swing, and reverting the changes after the chat.
+    static void worldRows(BlockPanel panel, WorldBlock block) {
+        panel.toggle("npc_assembler.editor.world_look_swing", block.lookAndSwing, value -> block.lookAndSwing = value);
+        panel.toggle("npc_assembler.editor.world_restore", block.restore, value -> {
+            block.restore = value;
+            panel.rebuild();
+        });
+        if (block.restore) {
+            panel.intField("npc_assembler.editor.world_restore_delay", block.restoreDelay, value -> block.restoreDelay = Wait.clampAmount(value));
+            panel.choice("npc_assembler.editor.wait_unit", List.of(Wait.Unit.values()), block.restoreUnit,
+                    value -> Component.translatable(value.translationKey()), value -> block.restoreUnit = value);
+        }
+    }
+
+    private static String position(WorldBlock block, NpcProgram program) {
+        String prefix = program.info.relative ? "~" : "";
+        return prefix + block.x + " " + prefix + block.y + " " + prefix + block.z;
+    }
+
+    private static void aimAtLookedAtBlock(WorldBlock block) {
+        if (Minecraft.getInstance().screen instanceof EditorScreen editor) {
+            Inspector.setToLookedAtBlock(editor.program(), block);
+        }
+    }
 
     static void limitRows(BlockPanel panel, UseLimit limit) {
         panel.category("npc_assembler.editor.category.limit");

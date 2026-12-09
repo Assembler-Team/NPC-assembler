@@ -1,0 +1,258 @@
+package net.to0pa.npc_assembler.impl.block;
+
+import com.mojang.authlib.GameProfile;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Rotations;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+import net.to0pa.npc_assembler.Platform;
+import net.to0pa.npc_assembler.api.BlockContext;
+import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
+import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
+import net.to0pa.npc_assembler.impl.npc.NpcBehavior;
+import net.to0pa.npc_assembler.impl.server.WorldRestores;
+import org.jetbrains.annotations.ApiStatus;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Base of the World blocks (World interaction, Place block, Destroy block): the NPC acts on the block at
+ * {@link #x} {@link #y} {@link #z} (relative to the NPC's home when the program uses relative positions).
+ * <p>
+ * With {@link #lookAndSwing} the NPC turns to the block and swings its arm. With {@link #restore},
+ * everything the block changed (blocks, the NPC's hand and where it looks) goes back to how it was before,
+ * {@link #restoreDelay} seconds or ticks after the chat ends. Tests from the editor always restore.
+ * The clicks, placing and breaking go through the loader's fake player, holding the NPC's item.
+ */
+@ApiStatus.Internal
+public abstract class WorldBlock extends Program {
+    public static final GameProfile FAKE_PLAYER_PROFILE = new GameProfile(
+            UUID.fromString("6e70635f-6173-4d62-8c65-725f776f726c"), "[NPC Assembler]");
+    // How long the NPC keeps looking at the block after acting on it, before its normal look takes over
+    static final int LOOK_TICKS = 20;
+    private static final String RESTORE_KEY = "npc_assembler:world_restore";
+
+    public int x;
+    public int y;
+    public int z;
+    public boolean lookAndSwing = true;
+    public boolean restore;
+    public int restoreDelay;
+    public Wait.Unit restoreUnit = Wait.Unit.SECONDS;
+
+    protected WorldBlock(String id, int x, int y, int z) {
+        super(id);
+        this.x = x;
+        this.y = y;
+        this.z = z;
+    }
+
+    public int restoreDelayTicks() {
+        return restoreDelay * restoreUnit.ticks;
+    }
+
+    protected final void writeCommon(ValueOutput output) {
+        output.store("pos", BlockPos.CODEC, new BlockPos(x, y, z));
+        if (!lookAndSwing) {
+            output.putBoolean("look_and_swing", false);
+        }
+        if (restore) {
+            output.putBoolean("restore", true);
+            if (restoreDelay != 0) {
+                output.putInt("restore_delay", restoreDelay);
+            }
+            if (restoreUnit != Wait.Unit.SECONDS) {
+                output.store("restore_unit", Wait.Unit.CODEC, restoreUnit);
+            }
+        }
+    }
+
+    protected final void readCommon(ValueInput input) {
+        BlockPos pos = input.read("pos", BlockPos.CODEC).orElse(BlockPos.ZERO);
+        x = pos.getX();
+        y = pos.getY();
+        z = pos.getZ();
+        lookAndSwing = input.getBooleanOr("look_and_swing", true);
+        restore = input.getBooleanOr("restore", false);
+        restoreDelay = Wait.clampAmount(input.getIntOr("restore_delay", 0));
+        restoreUnit = input.read("restore_unit", Wait.Unit.CODEC).orElse(Wait.Unit.SECONDS);
+    }
+
+    protected final <T extends WorldBlock> T copyCommon(T copy) {
+        copy.lookAndSwing = lookAndSwing;
+        copy.restore = restore;
+        copy.restoreDelay = restoreDelay;
+        copy.restoreUnit = restoreUnit;
+        return copy;
+    }
+
+    protected final BlockPos target(BlockContext context) {
+        return context.program().info.resolve(x, y, z, context.source().blockPosition());
+    }
+
+    protected final boolean restores(BlockContext context) {
+        return restore || context.isTest();
+    }
+
+    /**
+     * Turns the NPC to the block and swings its arm (when {@link #lookAndSwing} is on), keeping it looking
+     * there for {@code lookTicks} ticks. Remembers where it looked first when restoring.
+     */
+    protected final void lookAndSwing(BlockContext context, BlockPos pos, int lookTicks) {
+        Entity npc = context.npc();
+        if (!lookAndSwing || npc == null) {
+            return;
+        }
+        if (restores(context)) {
+            rememberRotation(context, npc);
+        }
+        NpcBehavior.lookAt(npc, Vec3.atCenterOf(pos), lookTicks);
+        swing(npc);
+    }
+
+    protected static void swing(@Nullable Entity npc) {
+        if (npc instanceof LivingEntity living) {
+            living.swing(InteractionHand.MAIN_HAND, true);
+        }
+    }
+
+    // The side of the block that faces the NPC (or the player when testing without one).
+    protected static Direction sideFacing(BlockContext context, BlockPos pos) {
+        Vec3 eye = context.source().getEyePosition();
+        Vec3 center = Vec3.atCenterOf(pos);
+        return Direction.getNearest(eye.x - center.x, eye.y - center.y, eye.z - center.z);
+    }
+
+    protected static BlockHitResult hitOn(BlockPos pos, Direction side) {
+        return new BlockHitResult(Vec3.atCenterOf(pos).relative(side, 0.5), side, pos, false);
+    }
+
+    /**
+     * The loader's fake player, standing where the NPC stands, aiming at {@code pos} and holding a copy of
+     * the NPC's main hand item. Its inventory is emptied first.
+     */
+    protected static ServerPlayer actor(BlockContext context, BlockPos pos) {
+        ServerPlayer actor = Platform.INSTANCE.fakePlayer(context.level(), FAKE_PLAYER_PROFILE);
+        Entity source = context.source();
+        Vec3 eye = source.getEyePosition();
+        Vec3 center = Vec3.atCenterOf(pos);
+        double dx = center.x - eye.x;
+        double dy = center.y - eye.y;
+        double dz = center.z - eye.z;
+        float yaw = (float) (Mth.atan2(dz, dx) * Mth.RAD_TO_DEG) - 90.0F;
+        float pitch = (float) -(Mth.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * Mth.RAD_TO_DEG);
+        actor.moveTo(source.getX(), source.getY(), source.getZ(), yaw, pitch);
+        actor.setYHeadRot(yaw);
+        actor.setOnGround(true);
+        actor.getInventory().clearContent();
+        actor.setItemInHand(InteractionHand.MAIN_HAND, heldItem(context).copy());
+        return actor;
+    }
+
+    protected static ItemStack heldItem(BlockContext context) {
+        return context.npc() instanceof LivingEntity living ? living.getMainHandItem() : ItemStack.EMPTY;
+    }
+
+    // Gives the NPC what the fake player holds after acting (a used up or changed item), then empties it.
+    protected static void giveBack(BlockContext context, ServerPlayer actor) {
+        if (context.npc() instanceof LivingEntity living) {
+            living.setItemSlot(EquipmentSlot.MAINHAND, actor.getMainHandItem().copy());
+        }
+        actor.getInventory().clearContent();
+    }
+
+    // Remembers the block at pos (and its block entity data) to put it back when restoring.
+    protected final void rememberBlock(BlockContext context, BlockPos pos) {
+        ServerLevel level = context.level();
+        BlockPos at = pos.immutable();
+        BlockState state = level.getBlockState(at);
+        BlockEntity blockEntity = level.getBlockEntity(at);
+        CompoundTag data = blockEntity != null ? saveBlockEntity(blockEntity, level) : null;
+        onRestore(context, () -> {
+            level.setBlock(at, state, Block.UPDATE_ALL);
+            BlockEntity restored = level.getBlockEntity(at);
+            if (data != null && restored != null) {
+                loadBlockEntity(restored, data, level);
+                restored.setChanged();
+                level.sendBlockUpdated(at, state, state, Block.UPDATE_ALL);
+            }
+        });
+    }
+
+    protected final void rememberHeldItem(BlockContext context) {
+        if (context.npc() instanceof LivingEntity living) {
+            ItemStack held = living.getMainHandItem().copy();
+            onRestore(context, () -> living.setItemSlot(EquipmentSlot.MAINHAND, held.copy()));
+        }
+    }
+
+    private void rememberRotation(BlockContext context, Entity npc) {
+        float yRot = npc.getYRot();
+        float xRot = npc.getXRot();
+        float headRot = npc.getYHeadRot();
+        float bodyRot = npc instanceof LivingEntity living ? living.yBodyRot : yRot;
+        Rotations headPose = npc instanceof ArmorStand stand ? stand.getHeadPose() : null;
+        onRestore(context, () -> {
+            NpcBehavior.stopLookingAt(npc);
+            npc.setYRot(yRot);
+            npc.setXRot(xRot);
+            npc.setYHeadRot(headRot);
+            if (npc instanceof LivingEntity living) {
+                living.setYBodyRot(bodyRot);
+            }
+            if (npc instanceof ArmorStand stand && headPose != null) {
+                stand.setHeadPose(headPose);
+            }
+        });
+    }
+
+    private record Undo(int delayTicks, Runnable action) {}
+
+    // Undo actions run in reverse order once the chat ended, so a spot changed twice ends up as it was first.
+    private void onRestore(BlockContext context, Runnable action) {
+        List<Undo> undos = context.data(RESTORE_KEY, () -> {
+            List<Undo> created = new ArrayList<>();
+            context.onEnd(() -> {
+                for (int i = created.size() - 1; i >= 0; i--) {
+                    WorldRestores.schedule(created.get(i).delayTicks(), created.get(i).action());
+                }
+            });
+            return created;
+        });
+        undos.add(new Undo(restoreDelayTicks(), action));
+    }
+
+    private static CompoundTag saveBlockEntity(BlockEntity blockEntity, ServerLevel level) {
+        //? if >=1.21 {
+        return blockEntity.saveWithFullMetadata(level.registryAccess());
+        //?} else {
+        /*return blockEntity.saveWithFullMetadata();
+         *///?}
+    }
+
+    private static void loadBlockEntity(BlockEntity blockEntity, CompoundTag data, ServerLevel level) {
+        //? if >=1.21 {
+        blockEntity.loadWithComponents(data, level.registryAccess());
+        //?} else {
+        /*blockEntity.load(data);
+         *///?}
+    }
+}

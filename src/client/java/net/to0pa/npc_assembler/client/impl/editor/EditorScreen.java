@@ -121,6 +121,10 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     private String dragOrigin;
     private float trashShown;
     private float trashOpen;
+    // Like trashOpen, for blocks held over the side bar (dropping them there deletes them too)
+    private float paletteOpen;
+    // True once the dragged blocks were over the canvas, so a new block still over the side bar isn't shrunk
+    private boolean dragLeftPalette;
     private long trashFrame;
 
     // First frame time, for the opening animation (kept when returning from a picker).
@@ -512,8 +516,8 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             graphics.flush();
             graphics.pose().pushPose();
             graphics.pose().translate(0, 0, 200);
-            // shrinks toward the mouse while over the trash
-            float shrink = 1.0F - TRASH_SHRINK * trashOpen;
+            // shrinks toward the mouse while over the trash or the side bar
+            float shrink = 1.0F - TRASH_SHRINK * Math.max(trashOpen, paletteOpen);
             graphics.pose().translate(mouseX, mouseY, 0);
             graphics.pose().scale(shrink, shrink, 1);
             graphics.pose().translate(-dragOffX, -dragOffY, 0);
@@ -598,11 +602,13 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         for (BlockCategory category : paletteCategories()) {
             y += PALETTE_CATEGORY_MARGIN;
             Component title = Component.translatable(category.translationKey()).withStyle(ChatFormatting.BOLD);
-            graphics.drawString(font, title, 8, y, theme.sidebarText, false);
-            int lineX = 8 + font.width(title) + 4;
+            EditorSkin.FoldButton.drawArrow(graphics, 8, y, FOLDED_PALETTE.contains(category.translationKey()));
+            int titleX = 8 + EditorSkin.FoldButton.ARROW_SIZE + 3;
+            graphics.drawString(font, title, titleX, y, theme.sidebarText, false);
+            int lineX = titleX + font.width(title) + 4;
             graphics.fill(lineX, y + 4, PALETTE_W - 8, y + 5, theme.sidebarText);
             y += PALETTE_CATEGORY_H;
-            for (BlockKind kind : category.kinds()) {
+            for (BlockKind kind : shownKinds(category)) {
                 GuiUtil.slicedShadowed(graphics, BlockPainter.skin(kind), 8, y, PALETTE_W - 16, PALETTE_ENTRY_H + EditorLayout.OVERLAP);
                 drawPaletteName(graphics, theme, kind, y + EditorLayout.TEXT_Y);
                 y += PALETTE_ENTRY_H + 6;
@@ -632,13 +638,22 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
                 && mouseY >= trashY() + TRASH_TOP_V * TRASH_SCALE - pad && mouseY < height - STATUS_H;
     }
 
+    // Dragged blocks over the side bar are deleted when dropped, once they have been over the canvas.
+    private boolean overPaletteBin(double mouseX) {
+        return dragStack != null && dragLeftPalette && mouseX < PALETTE_W;
+    }
+
     // The trash in the canvas's bottom left: slides up while blocks are dragged, opens over it.
     private void drawTrash(GuiGraphics graphics, int mouseX, int mouseY) {
         long now = System.nanoTime();
         float seconds = trashFrame == 0 ? 0 : (float) Math.min(0.1, (now - trashFrame) / 1.0E9);
         trashFrame = now;
         trashShown = easeTo(trashShown, dragStack != null ? 1.0F : 0.0F, seconds, 14);
+        if (dragStack != null && mouseX >= PALETTE_W) {
+            dragLeftPalette = true;
+        }
         trashOpen = easeTo(trashOpen, overTrash(mouseX, mouseY) ? 1.0F : 0.0F, seconds, 18);
+        paletteOpen = easeTo(paletteOpen, overPaletteBin(mouseX) ? 1.0F : 0.0F, seconds, 18);
         if (trashShown <= 0.0F) {
             return;
         }
@@ -813,6 +828,15 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         pressY = mouseY;
         moved = false;
         if (mouseX < PALETTE_W) {
+            Optional<BlockCategory> folding = button == 0 ? paletteTitleAt(mouseX, mouseY) : Optional.empty();
+            if (folding.isPresent()) {
+                String key = folding.get().translationKey();
+                if (!FOLDED_PALETTE.remove(key)) {
+                    FOLDED_PALETTE.add(key);
+                }
+                clampPaletteScroll();
+                return true;
+            }
             Optional<BlockKind> kind = paletteAt(mouseX, mouseY);
             if (kind.isPresent() && button == 0) {
                 pushUndo();
@@ -822,6 +846,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
                 stack.add(created);
                 dragStack = stack;
                 dragOrigin = null;
+                dragLeftPalette = false;
                 dragOffX = (mouseX - 8) * zoom;
                 dragOffY = (mouseY - paletteY(kind.get())) * zoom;
                 closeInspector();
@@ -1006,6 +1031,30 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         return true;
     }
 
+    // Palette categories folded with their title's arrow (by translation key: BlockCategory is a record that only
+    // holds its weight, so categories with the same weight are equal), kept while the game runs.
+    private static final Set<String> FOLDED_PALETTE = new HashSet<>();
+
+    private static List<BlockKind> shownKinds(BlockCategory category) {
+        return FOLDED_PALETTE.contains(category.translationKey()) ? List.of() : category.kinds();
+    }
+
+    // The palette category whose title row is under the mouse, if any.
+    private Optional<BlockCategory> paletteTitleAt(double mouseX, double mouseY) {
+        if (mouseY < TOP_H + 20 || mouseY >= height - STATUS_H || mouseX < 4 || mouseX >= PALETTE_W - 4) {
+            return Optional.empty();
+        }
+        int y = TOP_H + 24 - paletteScroll;
+        for (BlockCategory category : paletteCategories()) {
+            y += PALETTE_CATEGORY_MARGIN;
+            if (mouseY >= y - 2 && mouseY < y + 10) {
+                return Optional.of(category);
+            }
+            y += PALETTE_CATEGORY_H + shownKinds(category).size() * (PALETTE_ENTRY_H + 6);
+        }
+        return Optional.empty();
+    }
+
     private static List<BlockCategory> paletteCategories() {
         List<BlockCategory> shown = new ArrayList<>();
         for (BlockCategory category : BlockCategory.all()) {
@@ -1019,7 +1068,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     private int paletteHeight() {
         int h = 4;
         for (BlockCategory category : paletteCategories()) {
-            h += PALETTE_CATEGORY_MARGIN + PALETTE_CATEGORY_H + category.kinds().size() * (PALETTE_ENTRY_H + 6);
+            h += PALETTE_CATEGORY_MARGIN + PALETTE_CATEGORY_H + shownKinds(category).size() * (PALETTE_ENTRY_H + 6);
         }
         return h;
     }
@@ -1036,7 +1085,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         int y = TOP_H + 24 - paletteScroll;
         for (BlockCategory category : paletteCategories()) {
             y += PALETTE_CATEGORY_MARGIN + PALETTE_CATEGORY_H;
-            for (BlockKind kind : category.kinds()) {
+            for (BlockKind kind : shownKinds(category)) {
                 if (kind == wanted) {
                     return y;
                 }
@@ -1053,7 +1102,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         int y = TOP_H + 24 - paletteScroll;
         for (BlockCategory category : paletteCategories()) {
             y += PALETTE_CATEGORY_MARGIN + PALETTE_CATEGORY_H;
-            for (BlockKind kind : category.kinds()) {
+            for (BlockKind kind : shownKinds(category)) {
                 if (mouseX >= 8 && mouseX < PALETTE_W - 8 && mouseY >= y && mouseY < y + PALETTE_ENTRY_H) {
                     return Optional.of(kind);
                 }
@@ -1069,6 +1118,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         List<Program> list = node.list();
         List<Program> tail = list.subList(node.index(), list.size());
         dragStack = new ArrayList<>(tail);
+        dragLeftPalette = true;
         tail.clear();
         program.loose.removeIf(stack -> stack.blocks.isEmpty());
         dragOffX = pressX - sx(node.x());
@@ -1081,6 +1131,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         pushUndo();
         Program copy = node.block().duplicate();
         dragStack = new ArrayList<>(List.of(copy));
+        dragLeftPalette = true;
         dragOrigin = null;
         dragOffX = pressX - sx(node.x());
         dragOffY = pressY - sy(node.y());
@@ -1088,7 +1139,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     }
 
     private void drop(double mouseX, double mouseY) {
-        boolean trash = overTrash(mouseX, mouseY);
+        boolean trash = overTrash(mouseX, mouseY) || overPaletteBin(mouseX);
         List<Program> stack = dragStack;
         String origin = dragOrigin;
         dragStack = null;
@@ -1099,7 +1150,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             return;
         }
         if (mouseX < PALETTE_W) {
-            // dropped back on the side bar: nothing changes (moved blocks go back where they were)
+            // a new block dropped back on the side bar without reaching the canvas: nothing changes
             if (origin != null) {
                 program = NpcProgram.fromJson(origin);
             }

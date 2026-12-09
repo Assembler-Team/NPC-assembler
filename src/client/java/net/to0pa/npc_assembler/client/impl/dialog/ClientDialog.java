@@ -49,6 +49,14 @@ public final class ClientDialog {
         return current != null;
     }
 
+    /**
+     * True while a chat started from the editor's Test button runs, including its cinematic pauses
+     * (the editor reopens when it ends).
+     */
+    public static boolean isTesting() {
+        return returnTo != null;
+    }
+
     public static boolean shouldFreeze() {
         return current != null && current.info.freezePlayer;
     }

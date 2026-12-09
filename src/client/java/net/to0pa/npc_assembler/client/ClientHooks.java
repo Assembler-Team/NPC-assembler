@@ -19,6 +19,7 @@ import net.to0pa.npc_assembler.client.impl.WandModeBar;
 import net.to0pa.npc_assembler.client.impl.dialog.ClientDialog;
 import net.to0pa.npc_assembler.client.impl.dialog.DialogHud;
 import net.to0pa.npc_assembler.client.impl.dialog.ItemPopup;
+import net.to0pa.npc_assembler.client.impl.editor.PositionPicker;
 import net.to0pa.npc_assembler.impl.network.PacketRegistry;
 import org.jetbrains.annotations.ApiStatus;
 import org.lwjgl.glfw.GLFW;
@@ -82,6 +83,11 @@ public final class ClientHooks {
     public static void onClientTick(Minecraft mc) {
         ItemPopup.tick();
         WandModeBar.tick(mc);
+        if (PositionPicker.isActive()) {
+            PositionPicker.tick(mc);
+            drainMenuKeys();
+            return;
+        }
         ClientDialog dialog = ClientDialog.current();
         if (dialog == null) {
             // no dialog: while the wand's mode bar is shown, the menu keys pick the mode like the wheel does
@@ -139,13 +145,17 @@ public final class ClientHooks {
 
     /**
      * A raw key press, called from the keyboard handler mixin. Returns true when the key was eaten:
-     * Escape leaves the dialog early when the NPC allows it, instead of opening the pause menu.
+     * Escape leaves the dialog early when the NPC allows it, or leaves the editor's Choose position mode, instead of opening the pause menu.
      */
     public static boolean onRawKeyPress(int key, int action) {
         if (key != InputConstants.KEY_ESCAPE || action != GLFW.GLFW_PRESS) {
             return false;
         }
         Minecraft mc = Minecraft.getInstance();
+        if (PositionPicker.isActive() && mc.screen == null) {
+            PositionPicker.cancel(); // Escape leaves the editor's Choose position mode
+            return true;
+        }
         ClientDialog dialog = ClientDialog.current();
         if (dialog == null || mc.screen != null || !dialog.canExit()) {
             return false;
@@ -200,6 +210,13 @@ public final class ClientHooks {
         Minecraft mc = Minecraft.getInstance();
         if (mc.screen != null || mc.options.hideGui) {
             return;
+        }
+        if (PositionPicker.isActive()) {
+            PositionPicker.renderOverlay(graphics);
+            return;
+        }
+        if (ClientDialog.isTesting()) {
+            PositionPicker.drawBlueprint(graphics, PositionPicker.TEST_OVERLAY); // testing from the editor: under the dialog box
         }
         if (dialog != null) {
             DialogHud.render(graphics, dialog, partialTick);
