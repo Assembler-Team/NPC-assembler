@@ -143,37 +143,51 @@ public final class EditorSkin {
         return Minecraft.getInstance().screen instanceof EditorSkinScreen;
     }
 
-    /**
-     * A square button whose look is one picture: icon_NAME.png, icon_NAME_hover.png, icon_NAME_disabled.png.
-     */
+    /** The arrow of a category title: pointing down when open, sideways when folded. */
+    public enum FoldArrow {
+        EXPANDED("category_expanded"),
+        COLLAPSED("category_collapsed");
+
+        private final ResourceLocation texture;
+
+        FoldArrow(String name) {
+            this.texture = tex(name);
+        }
+
+        public static FoldArrow of(boolean collapsed) {
+            return collapsed ? COLLAPSED : EXPANDED;
+        }
+    }
+
     /**
      * A category title row in the settings panel: an arrow (category_expanded / category_collapsed.png, 7x7) that
      * folds the category. The whole row is clickable; the title text itself is drawn by the panel.
      */
     public static final class FoldButton extends Button {
         public static final int ARROW_SIZE = 7;
-        private static final ResourceLocation EXPANDED = tex("category_expanded");
-        private static final ResourceLocation COLLAPSED = tex("category_collapsed");
-        private final boolean collapsed;
+        private final FoldArrow arrow;
 
-        public FoldButton(int x, int y, int width, int height, Component title, boolean collapsed, OnPress onPress) {
+        public FoldButton(int x, int y, int width, int height, Component title, FoldArrow arrow, OnPress onPress) {
             super(x, y, width, height, title, onPress, DEFAULT_NARRATION);
-            this.collapsed = collapsed;
+            this.arrow = arrow;
         }
 
         @Override
         protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-            drawArrow(graphics, getX(), getY() + (getHeight() - ARROW_SIZE) / 2, collapsed);
+            drawArrow(graphics, getX(), getY() + (getHeight() - ARROW_SIZE) / 2, arrow);
         }
 
         /** The fold arrow alone, also used by the block palette's category titles. */
-        public static void drawArrow(GuiGraphics graphics, int x, int y, boolean collapsed) {
+        public static void drawArrow(GuiGraphics graphics, int x, int y, FoldArrow arrow) {
             RenderSystem.enableBlend();
-            graphics.blit(collapsed ? COLLAPSED : EXPANDED, x, y, 0, 0, ARROW_SIZE, ARROW_SIZE, ARROW_SIZE, ARROW_SIZE);
+            graphics.blit(arrow.texture, x, y, 0, 0, ARROW_SIZE, ARROW_SIZE, ARROW_SIZE, ARROW_SIZE);
             RenderSystem.disableBlend();
         }
     }
 
+    /**
+     * A square button whose look is one picture: icon_NAME.png, icon_NAME_hover.png, icon_NAME_disabled.png.
+     */
     public static final class IconButton extends Button {
         private final ResourceLocation normal;
         private final ResourceLocation hover;

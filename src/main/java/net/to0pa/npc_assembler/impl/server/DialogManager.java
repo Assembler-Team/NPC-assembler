@@ -211,7 +211,7 @@ public final class DialogManager {
 
     public static void tick(MinecraftServer server) {
         NpcWalks.tick(server);
-        WorldRestores.tick(server);
+        WorldRestores.tick();
         if (SESSIONS.isEmpty()) {
             return;
         }

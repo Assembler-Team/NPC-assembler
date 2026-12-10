@@ -1,5 +1,4 @@
 package net.to0pa.npc_assembler.impl.forge;
-import org.jetbrains.annotations.ApiStatus;
 
 //? if forge {
 /*import net.minecraft.server.level.ServerPlayer;
@@ -21,6 +20,7 @@ import net.to0pa.npc_assembler.client.impl.forge.ForgeClient;
 import net.to0pa.npc_assembler.impl.server.DialogCommand;
 import net.to0pa.npc_assembler.impl.npc.NpcBehavior;
 import net.to0pa.npc_assembler.impl.server.DialogManager;
+import org.jetbrains.annotations.ApiStatus;
 
 @ApiStatus.Internal
 @Mod(NpcAssembler.MOD_ID)

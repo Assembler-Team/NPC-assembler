@@ -1,10 +1,7 @@
 package net.to0pa.npc_assembler.impl.fabric;
 
-import io.netty.buffer.Unpooled;
-import org.jetbrains.annotations.ApiStatus;
-import org.jspecify.annotations.Nullable;
-
 //? if fabric {
+import io.netty.buffer.Unpooled;
 import net.fabricmc.fabric.api.event.registry.FabricRegistryBuilder;
 import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup;
 import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
@@ -39,6 +36,8 @@ import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 *///?}
 import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
+import org.jetbrains.annotations.ApiStatus;
+import org.jspecify.annotations.Nullable;
 
 import com.mojang.serialization.Codec;
 import java.util.Locale;

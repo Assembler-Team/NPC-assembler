@@ -1,5 +1,4 @@
 package net.to0pa.npc_assembler.client.impl.forge;
-import org.jetbrains.annotations.ApiStatus;
 
 //? if forge {
 /*import net.minecraft.client.renderer.entity.EntityRendererProvider;
@@ -14,6 +13,7 @@ import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.to0pa.npc_assembler.client.PlatformClient;
 import net.to0pa.npc_assembler.impl.forge.ForgePlatformImpl;
 import net.to0pa.npc_assembler.impl.network.NpcPacket;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.function.Consumer;
 import java.util.function.Supplier;

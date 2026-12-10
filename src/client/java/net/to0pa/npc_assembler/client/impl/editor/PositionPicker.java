@@ -1,42 +1,46 @@
 package net.to0pa.npc_assembler.client.impl.editor;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import net.to0pa.npc_assembler.NpcAssembler;
-import net.to0pa.npc_assembler.client.impl.ClientPacketDistributor;
-import net.to0pa.npc_assembler.impl.network.serverbound.ServerboundPickPosition;
+import net.to0pa.npc_assembler.client.impl.ScreenOverlays;
 import org.jetbrains.annotations.ApiStatus;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 import java.util.function.Consumer;
 
 /**
- * The editor's "Choose position" mode: the editor closes, the HUD and hand are hidden behind a blueprint overlay,
- * and the block under the crosshair gets a blue outline on its top face. Clicking a block hands it to the
- * callback, the server teleports the player back where they started, and the editor reopens. Escape cancels.
+ * The editor's "Choose position" mode: the editor closes and a free camera leaves the player's head, behind a
+ * blueprint overlay, with a blue outline on the targeted block. Clicking a block hands it to the callback and
+ * reopens the editor. Escape cancels.
+ * <p>
+ * Everything is client side: the camera is an entity that is never added to the level, and vanilla stops sending
+ * the player's position while it isn't the camera, so the server only sees a player standing still.
  */
 @ApiStatus.Internal
 public final class PositionPicker {
-    public static final ResourceLocation OVERLAY = NpcAssembler.id("textures/gui/position_picker_overlay.png");
-    /** Shown while testing a chat from the editor. Same 1920x1080 size, stretched to the screen. */
-    public static final ResourceLocation TEST_OVERLAY = NpcAssembler.id("textures/gui/test_overlay.png");
-    private static final int OVERLAY_W = 1920;
-    private static final int OVERLAY_H = 1080;
     /** How far blocks can be picked. */
     public static final double REACH = 64.0;
+    private static final double FLY_SPEED = 0.5;
+    private static final double SPRINT_FLY_SPEED = 1.5;
+    private static final int HINT_Y_PERCENT = 9;
     private static final float RED = 0.25F;
     private static final float GREEN = 0.55F;
     private static final float BLUE = 1.0F;
@@ -56,10 +60,16 @@ public final class PositionPicker {
     }
 
     private static Mode mode = Mode.WALK;
+    private static CameraType previousCameraType = CameraType.FIRST_PERSON;
     @Nullable
     private static EditorScreen editor;
     @Nullable
     private static Consumer<BlockPos> onPick;
+    @Nullable
+    private static PickerCamera camera;
+    // a new player object means respawn or another world: picking ends
+    @Nullable
+    private static LocalPlayer owner;
 
     private PositionPicker() {}
 
@@ -67,42 +77,63 @@ public final class PositionPicker {
         return editor != null;
     }
 
+    /** Whether the blueprint overlay takes the place of the HUD right now. */
+    public static boolean replacesHud() {
+        Minecraft mc = Minecraft.getInstance();
+        return editor != null && mc.screen == null && !mc.options.hideGui;
+    }
+
     /**
      * Closes the editor and starts picking. onPick gets the clicked block, then the editor reopens.
      */
     static void start(EditorScreen screen, Mode pickMode, Consumer<BlockPos> pick) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) {
+        LocalPlayer player = mc.player;
+        if (player == null || mc.level == null) {
             return;
         }
+
+        PickerCamera view = new PickerCamera(mc.level, player);
         editor = screen;
         mode = pickMode;
         onPick = pick;
-        ClientPacketDistributor.sendToServer(new ServerboundPickPosition(true));
+        camera = view;
+        owner = player;
+        previousCameraType = mc.options.getCameraType();
         mc.setScreen(null);
+        mc.options.setCameraType(CameraType.FIRST_PERSON);
+        mc.setCameraEntity(view);
         mc.gameRenderer.setRenderHand(false);
         drainClicks(mc);
     }
 
     /**
-     * Start of every client tick, before Minecraft handles its key bindings: a left or right click picks the targeted block.
+     * Start of every client tick, before Minecraft handles its key bindings: moves the camera, and a left or
+     * right click picks the targeted block.
      */
     public static void tick(Minecraft mc) {
-        if (editor == null) {
+        PickerCamera view = camera;
+        if (editor == null || view == null) {
             return;
         }
-        if (mc.player == null || mc.level == null) {
+
+        if (mc.player != owner || mc.level != view.level() || owner == null || !owner.isAlive()) {
             stop(mc);
             return;
         }
-        if (mc.screen != null) {
-            return; // chat, inventory, death screen... picking resumes when it closes
-        }
+
+        view.rememberPosition();
         boolean clicked = drainClicks(mc);
+        if (mc.screen != null) {
+            return; // chat, pause menu... picking resumes when it closes
+        }
+
+        move(mc.options, view);
         if (!clicked) {
             return;
         }
-        HitResult hit = mc.player.pick(REACH, 1.0F, false);
+
+        HitResult hit = view.pick(REACH, 1.0F, false);
         if (hit instanceof BlockHitResult blockHit && hit.getType() == HitResult.Type.BLOCK) {
             EditorScreen screen = editor;
             Consumer<BlockPos> pick = onPick;
@@ -110,8 +141,22 @@ public final class PositionPicker {
             if (pick != null) {
                 pick.accept(blockHit.getBlockPos());
             }
+
             reopen(mc, screen);
         }
+    }
+
+    /**
+     * Mouse movement while picking. True when it turned the camera, so the player must not turn.
+     */
+    public static boolean turnCamera(double yRot, double xRot) {
+        PickerCamera view = camera;
+        if (view == null) {
+            return false;
+        }
+
+        view.turn(yRot, xRot);
+        return true;
     }
 
     /**
@@ -124,6 +169,25 @@ public final class PositionPicker {
         reopen(mc, screen);
     }
 
+    // Creative style flying through everything.
+    private static void move(Options options, PickerCamera view) {
+        Vec3 input = new Vec3(axis(options.keyLeft.isDown(), options.keyRight.isDown()), 0,
+                axis(options.keyUp.isDown(), options.keyDown.isDown()));
+        if (input.lengthSqr() > 1) {
+            input = input.normalize();
+        }
+
+        double speed = options.keySprint.isDown() ? SPRINT_FLY_SPEED : FLY_SPEED;
+        Vec3 step = input.yRot(-view.getYRot() * Mth.DEG_TO_RAD)
+                .add(0, axis(options.keyJump.isDown(), options.keyShift.isDown()), 0)
+                .scale(speed);
+        view.fly(step);
+    }
+
+    private static int axis(boolean positive, boolean negative) {
+        return (positive ? 1 : 0) - (negative ? 1 : 0);
+    }
+
     private static void reopen(Minecraft mc, @Nullable EditorScreen screen) {
         if (screen != null && mc.player != null) {
             mc.setScreen(screen);
@@ -132,51 +196,37 @@ public final class PositionPicker {
     }
 
     private static void stop(Minecraft mc) {
+        if (camera != null && mc.getCameraEntity() == camera && mc.player != null) {
+            mc.setCameraEntity(mc.player);
+        }
+
         editor = null;
         onPick = null;
+        camera = null;
+        owner = null;
+        mc.options.setCameraType(previousCameraType);
         mc.gameRenderer.setRenderHand(true);
-        if (mc.getConnection() != null) {
-            ClientPacketDistributor.sendToServer(new ServerboundPickPosition(false));
-        }
     }
 
-    // Eats attack/use/pick-block presses so clicking never breaks, places or uses anything. True if any was pressed.
+    // Eats the presses that would act on the world, so clicking never breaks, places or uses anything.
+    // True if attack or use was pressed.
     private static boolean drainClicks(Minecraft mc) {
         boolean clicked = false;
         while (mc.options.keyAttack.consumeClick()) {
             clicked = true;
         }
+
         while (mc.options.keyUse.consumeClick()) {
             clicked = true;
         }
-        while (mc.options.keyPickItem.consumeClick()) {
-            // ignored
-        }
+
+        while (mc.options.keyPickItem.consumeClick()) {}
+        while (mc.options.keyDrop.consumeClick()) {}
+        while (mc.options.keySwapOffhand.consumeClick()) {}
+        while (mc.options.keyTogglePerspective.consumeClick()) {}
         mc.options.keyAttack.setDown(false);
         mc.options.keyUse.setDown(false);
         return clicked;
-    }
-
-    /**
-     * End of GameRenderer.pick: targets blocks up to {@link #REACH} away, so the outline follows the crosshair that far.
-     */
-    public static void overridePick(float partialTick) {
-        Minecraft mc = Minecraft.getInstance();
-        if (editor == null || mc.player == null || mc.level == null) {
-            return;
-        }
-        mc.hitResult = mc.player.pick(REACH, partialTick, false);
-        mc.crosshairPickEntity = null;
-    }
-
-    /**
-     * A 1920x1080 frame texture stretched over the whole screen.
-     */
-    public static void drawBlueprint(GuiGraphics graphics, ResourceLocation texture) {
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        graphics.blit(texture, 0, 0, graphics.guiWidth(), graphics.guiHeight(), 0, 0, OVERLAY_W, OVERLAY_H, OVERLAY_W, OVERLAY_H);
-        RenderSystem.disableBlend();
     }
 
     /**
@@ -184,45 +234,65 @@ public final class PositionPicker {
      */
     public static void renderOverlay(GuiGraphics graphics) {
         Minecraft mc = Minecraft.getInstance();
-        int width = graphics.guiWidth();
-        int height = graphics.guiHeight();
-        drawBlueprint(graphics, OVERLAY);
+        ScreenOverlays.render(graphics, ScreenOverlays.POSITION_PICKER);
         // centered in the overlay's top band
-        int y = Math.max(4, height * 100 / OVERLAY_H - mc.font.lineHeight / 2);
-        graphics.drawCenteredString(mc.font, Component.translatable(mode.hint), width / 2, y, 0xFFFFFF);
+        int y = Math.max(4, graphics.guiHeight() * HINT_Y_PERCENT / 100 - mc.font.lineHeight / 2);
+        graphics.drawCenteredString(mc.font, Component.translatable(mode.hint), graphics.guiWidth() / 2, y, 0xFFFFFF);
     }
 
     /**
-     * Replaces the vanilla block outline while picking: a blue rectangle on the block's top face,
-     * or (Mode.BLOCK) a blue outline around its whole hitbox.
+     * Called while the level renders: outlines the block the camera looks at with a blue rectangle on its top
+     * face, or (Mode.BLOCK) around its whole hitbox.
      */
-    public static void renderOutline(PoseStack poseStack, VertexConsumer lines, double camX, double camY, double camZ,
-                                     BlockPos pos, BlockState state) {
+    public static void renderOutline(PoseStack poseStack, MultiBufferSource buffers, Vec3 cameraPos) {
         Minecraft mc = Minecraft.getInstance();
-        VoxelShape shape = mc.level == null || mc.player == null ? null : state.getShape(mc.level, pos, CollisionContext.of(mc.player));
-        if (shape == null || shape.isEmpty()) {
+        PickerCamera view = camera;
+        if (view == null || mc.level == null) {
+            return;
+        }
+
+        //? if >=1.21 {
+        float partialTick = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        //?} else {
+        /*float partialTick = mc.getFrameTime();
+        *///?}
+        HitResult hit = view.pick(REACH, partialTick, false);
+        if (!(hit instanceof BlockHitResult blockHit) || hit.getType() != HitResult.Type.BLOCK) {
+            return;
+        }
+
+        BlockPos pos = blockHit.getBlockPos();
+        BlockState state = mc.level.getBlockState(pos);
+        VoxelShape shape = state.getShape(mc.level, pos, CollisionContext.of(view));
+        if (shape.isEmpty()) {
             shape = Shapes.block();
         }
+
+        VertexConsumer lines = buffers.getBuffer(RenderType.lines());
         if (mode == Mode.BLOCK) {
-            double ox = pos.getX() - camX;
-            double oy = pos.getY() - camY;
-            double oz = pos.getZ() - camZ;
-            shape.forAllEdges((ax, ay, az, bx, by, bz) -> {
-                float dx = (float) (bx - ax);
-                float dy = (float) (by - ay);
-                float dz = (float) (bz - az);
-                float length = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-                line(poseStack, lines, (float) (ax + ox), (float) (ay + oy), (float) (az + oz),
-                        (float) (bx + ox), (float) (by + oy), (float) (bz + oz), dx / length, dy / length, dz / length);
+            double offsetX = pos.getX() - cameraPos.x;
+            double offsetY = pos.getY() - cameraPos.y;
+            double offsetZ = pos.getZ() - cameraPos.z;
+            shape.forAllEdges((x1, y1, z1, x2, y2, z2) -> {
+                float dx = (float) (x2 - x1);
+                float dy = (float) (y2 - y1);
+                float dz = (float) (z2 - z1);
+                float length = Mth.sqrt(dx * dx + dy * dy + dz * dz);
+                if (length > 0) {
+                    line(poseStack, lines, (float) (x1 + offsetX), (float) (y1 + offsetY), (float) (z1 + offsetZ),
+                            (float) (x2 + offsetX), (float) (y2 + offsetY), (float) (z2 + offsetZ),
+                            dx / length, dy / length, dz / length);
+                }
             });
             return;
         }
+
         AABB box = shape.bounds();
-        float x1 = (float) (pos.getX() + box.minX - camX);
-        float x2 = (float) (pos.getX() + box.maxX - camX);
-        float z1 = (float) (pos.getZ() + box.minZ - camZ);
-        float z2 = (float) (pos.getZ() + box.maxZ - camZ);
-        float y = (float) (pos.getY() + box.maxY + 0.003 - camY);
+        float x1 = (float) (pos.getX() + box.minX - cameraPos.x);
+        float x2 = (float) (pos.getX() + box.maxX - cameraPos.x);
+        float z1 = (float) (pos.getZ() + box.minZ - cameraPos.z);
+        float z2 = (float) (pos.getZ() + box.maxZ - cameraPos.z);
+        float y = (float) (pos.getY() + box.maxY + 0.003 - cameraPos.y);
         line(poseStack, lines, x1, y, z1, x2, y, z1, 1, 0, 0);
         line(poseStack, lines, x2, y, z1, x2, y, z2, 0, 0, 1);
         line(poseStack, lines, x2, y, z2, x1, y, z2, -1, 0, 0);

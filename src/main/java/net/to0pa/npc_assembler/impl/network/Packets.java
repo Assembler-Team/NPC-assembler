@@ -45,8 +45,7 @@ public final class Packets {
                 ClientboundCloseDialog.TYPE, ClientboundSpawnParticles.TYPE, ClientboundItemPopup.TYPE,
                 ClientboundLargePart.TYPE, ClientboundNpcLook.TYPE, ClientboundSyncSoundPacks.TYPE, ClientboundSyncThemes.TYPE,
                 ServerboundProgram.TYPE, ServerboundRemoveNpc.TYPE, ServerboundChooseAnswer.TYPE,
-                ServerboundExitDialog.TYPE, ServerboundLargePart.TYPE, ServerboundSetWandMode.TYPE,
-                ServerboundPickPosition.TYPE);
+                ServerboundExitDialog.TYPE, ServerboundLargePart.TYPE, ServerboundSetWandMode.TYPE);
         NpcAssembler.LOGGER.debug("Registered {} packets", types.size());
     }
 }

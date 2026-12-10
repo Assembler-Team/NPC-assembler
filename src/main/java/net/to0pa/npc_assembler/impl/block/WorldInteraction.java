@@ -16,9 +16,8 @@ import org.jetbrains.annotations.ApiStatus;
 
 import java.util.Locale;
 
-// The NPC right or left clicks a block with the item in its hand, like a player: a right click opens doors,
-// flips levers, uses bone meal or places the held block; a left click hits the block (note blocks, ...)
-// without breaking it (Destroy block does that).
+// The NPC right or left clicks a block with the item in its hand.
+// A left click hits the block without breaking it (Destroy block does that).
 @ApiStatus.Internal
 public final class WorldInteraction extends WorldBlock {
     public enum Click implements StringRepresentable {
@@ -59,14 +58,17 @@ public final class WorldInteraction extends WorldBlock {
         if (!level.isLoaded(pos)) {
             return BlockResult.next();
         }
+
         Direction side = sideFacing(context, pos);
         if (restores(context)) {
             rememberBlock(context, pos);
             if (click == Click.RIGHT) {
                 rememberBlock(context, pos.relative(side)); // where a held block would be placed
             }
+
             rememberHeldItem(context);
         }
+
         lookAndSwing(context, pos, LOOK_TICKS);
         ServerPlayer actor = actor(context, pos);
         if (click == Click.RIGHT) {
@@ -74,6 +76,7 @@ public final class WorldInteraction extends WorldBlock {
         } else {
             level.getBlockState(pos).attack(level, pos, actor);
         }
+
         giveBack(context, actor);
         return BlockResult.next();
     }

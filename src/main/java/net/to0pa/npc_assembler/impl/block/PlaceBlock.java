@@ -1,14 +1,19 @@
 package net.to0pa.npc_assembler.impl.block;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.Clearable;
+import net.minecraft.world.Container;
+import net.minecraft.world.Containers;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
 import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.BlockResult;
@@ -16,7 +21,10 @@ import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import org.jetbrains.annotations.ApiStatus;
 
-// The NPC places a block at the position, turned like a player standing where the NPC stands would place it.
+import java.util.ArrayList;
+import java.util.List;
+
+// The NPC places a block at the position, with the same block context as a player would have.
 // The block is the chosen item, or the item in the NPC's hand (not used up). An occupied spot is skipped
 // unless #replace is on (air, water, grass and other replaceable blocks are always replaced).
 @ApiStatus.Internal
@@ -46,31 +54,64 @@ public final class PlaceBlock extends WorldBlock {
         if (!level.isLoaded(pos)) {
             return BlockResult.next();
         }
+
         ItemStack stack = useHeldItem ? heldItem(context).copyWithCount(1) : block.stack(level.registryAccess()).copyWithCount(1);
         if (!(stack.getItem() instanceof BlockItem blockItem)) {
             return BlockResult.next();
         }
+
         boolean occupied = !level.getBlockState(pos).canBeReplaced();
         if (occupied && !replace) {
             return BlockResult.next();
         }
+
         boolean restoring = restores(context);
         if (restoring) {
             rememberBlock(context, pos);
         }
+
         lookAndSwing(context, pos, LOOK_TICKS);
-        if (occupied) {
-            if (restoring && level.getBlockEntity(pos) instanceof Clearable container) {
-                container.clearContent(); // its items come back with it, so don't drop them too
-            }
-            level.removeBlock(pos, false);
-        }
         ServerPlayer actor = actor(context, pos);
         actor.setItemInHand(InteractionHand.MAIN_HAND, stack);
-        Direction side = sideFacing(context, pos);
-        blockItem.place(new BlockPlaceContext(actor, InteractionHand.MAIN_HAND, stack, hitOn(pos, side)));
+        BlockPlaceContext placing = new BlockPlaceContext(actor, InteractionHand.MAIN_HAND, stack,
+                hitOn(pos, sideFacing(context, pos)));
+        if (occupied) {
+            replaceWith(level, pos, stack, placing, restoring);
+        } else {
+            stack.useOn(placing); // through the stack, so the loader's block place event fires
+        }
+
         actor.getInventory().clearContent();
         return BlockResult.next();
+    }
+
+    // Takes the old block out without updating its neighbors, and puts it back if the new one can't be placed.
+    private static void replaceWith(ServerLevel level, BlockPos pos, ItemStack stack, BlockPlaceContext placing,
+                                    boolean restoring) {
+        BlockState oldState = level.getBlockState(pos);
+        CompoundTag oldData = blockEntityData(level, pos);
+        List<ItemStack> contents = new ArrayList<>();
+        if (level.getBlockEntity(pos) instanceof Container container) {
+            for (int slot = 0; slot < container.getContainerSize(); slot++) {
+                contents.add(container.getItem(slot).copy());
+            }
+
+            container.clearContent(); // or removing the block spills them before we know it can be replaced
+        }
+
+        int quietly = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
+        level.setBlock(pos, level.getFluidState(pos).createLegacyBlock(), quietly);
+        // a new context: what can be replaced is decided when it is made
+        InteractionResult result = stack.useOn(new BlockPlaceContext(placing.getPlayer(), placing.getHand(), stack,
+                new BlockHitResult(placing.getClickLocation(), placing.getClickedFace(), pos, false)));
+        if (!result.consumesAction()) {
+            level.setBlock(pos, oldState, quietly);
+            loadBlockEntityData(level, pos, oldData);
+        } else if (!restoring) { // when restoring, the items come back with the block, so don't drop them too
+            for (ItemStack item : contents) {
+                Containers.dropItemStack(level, pos.getX(), pos.getY(), pos.getZ(), item);
+            }
+        }
     }
 
     public boolean isValid() {
@@ -85,6 +126,7 @@ public final class PlaceBlock extends WorldBlock {
         } else {
             output.store("block", ItemSpec.CODEC, block);
         }
+
         if (replace) {
             output.putBoolean("replace", true);
         }

@@ -12,7 +12,7 @@ import org.jetbrains.annotations.ApiStatus;
 import java.util.ArrayList;
 import java.util.List;
 
-// Picks one of its outputs at random (each has the same chance), runs its blocks, then goes on under the block.
+// Picks one of its outputs at random, runs its blocks, then continues.
 @ApiStatus.Internal
 public final class RandomOutput extends Program {
     public static final int MIN_OUTPUTS = 2;
@@ -95,6 +95,7 @@ public final class RandomOutput extends Program {
         for (int i = 0; i < branches.size(); i++) {
             copy.branches.get(i).addAll(copyList(branches.get(i)));
         }
+
         return copy;
     }
 }

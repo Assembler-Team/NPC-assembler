@@ -1,31 +1,30 @@
 package net.to0pa.npc_assembler.client.mixin;
 
-import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexConsumer;
+//? if forge || neoforge {
+/*import com.llamalad7.mixinextras.expression.Definition;
+import com.llamalad7.mixinextras.expression.Expression;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import dev.kikugie.fletching_table.mixin.MixinEnvironment;
 import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.core.BlockPos;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.block.state.BlockState;
 import net.to0pa.npc_assembler.client.impl.editor.PositionPicker;
 import org.jetbrains.annotations.ApiStatus;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-// While choosing a walk position in the editor, the block outline is a blue rectangle on the block's top face.
+// Forge and NeoForge draw the player even when another entity is the camera, unless they are a spectator.
+// While choosing a position in the editor, rendering treats them as one, so they are not drawn (as on Fabric).
+// The other spectator check in renderLevel also fits the free camera: it keeps the world visible from inside blocks.
 @ApiStatus.Internal
 @MixinEnvironment(type = MixinEnvironment.Env.CLIENT)
 @Mixin(LevelRenderer.class)
-public abstract class LevelRendererMixin {
-    @Inject(method = "renderHitOutline", at = @At("HEAD"), cancellable = true)
-    private void npc_assembler$positionPickerOutline(PoseStack poseStack, VertexConsumer consumer, Entity entity,
-                                                     double camX, double camY, double camZ, BlockPos pos, BlockState state,
-                                                     CallbackInfo ci) {
-        if (PositionPicker.isActive()) {
-            PositionPicker.renderOutline(poseStack, consumer, camX, camY, camZ, pos, state);
-            ci.cancel();
-        }
+abstract class LevelRendererMixin {
+    @Definition(id = "minecraft", field = "Lnet/minecraft/client/renderer/LevelRenderer;minecraft:Lnet/minecraft/client/Minecraft;")
+    @Definition(id = "player", field = "Lnet/minecraft/client/Minecraft;player:Lnet/minecraft/client/player/LocalPlayer;")
+    @Definition(id = "isSpectator", method = "Lnet/minecraft/client/player/LocalPlayer;isSpectator()Z")
+    @Expression("this.minecraft.player.isSpectator()")
+    @ModifyExpressionValue(method = "renderLevel", at = @At("MIXINEXTRAS:EXPRESSION"))
+    private boolean npc_assembler$hidePlayerFromPickerCamera(boolean spectator) {
+        return spectator || PositionPicker.isActive();
     }
 }
+*///?}

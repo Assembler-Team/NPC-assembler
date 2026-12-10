@@ -1,5 +1,4 @@
 package net.to0pa.npc_assembler.client.impl.neoforge;
-import org.jetbrains.annotations.ApiStatus;
 
 //? if neoforge {
 /*import net.minecraft.client.renderer.entity.EntityRendererProvider;
@@ -13,6 +12,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.to0pa.npc_assembler.client.PlatformClient;
 import net.to0pa.npc_assembler.impl.neoforge.NeoForgePlatformImpl;
 import net.to0pa.npc_assembler.impl.network.NpcPacket;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.function.Consumer;
 import java.util.function.Supplier;

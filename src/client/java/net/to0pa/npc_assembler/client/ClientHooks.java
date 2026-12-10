@@ -14,6 +14,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 import net.to0pa.npc_assembler.client.api.BlockEditors;
 import net.to0pa.npc_assembler.client.impl.ClientPacketHandler;
+import net.to0pa.npc_assembler.client.impl.ScreenOverlays;
 import net.to0pa.npc_assembler.client.impl.Slice;
 import net.to0pa.npc_assembler.client.impl.WandModeBar;
 import net.to0pa.npc_assembler.client.impl.dialog.ClientDialog;
@@ -216,7 +217,7 @@ public final class ClientHooks {
             return;
         }
         if (ClientDialog.isTesting()) {
-            PositionPicker.drawBlueprint(graphics, PositionPicker.TEST_OVERLAY); // testing from the editor: under the dialog box
+            ScreenOverlays.render(graphics, ScreenOverlays.TEST); // testing from the editor: under the dialog box
         }
         if (dialog != null) {
             DialogHud.render(graphics, dialog, partialTick);
@@ -229,6 +230,10 @@ public final class ClientHooks {
      * Returns true to cancel normal scrolling: while a dialog is open, or while picking an NPC wand mode.
      */
     public static boolean onScroll(double delta) {
+        if (PositionPicker.isActive() && Minecraft.getInstance().screen == null) {
+            return true; // keep the hotbar and wand mode unchanged while picking
+        }
+
         ClientDialog dialog = ClientDialog.current();
         if (dialog == null) {
             return WandModeBar.onScroll(delta);

@@ -14,6 +14,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -49,6 +50,7 @@ public abstract class WorldBlock extends Program {
     // How long the NPC keeps looking at the block after acting on it, before its normal look takes over
     static final int LOOK_TICKS = 20;
     private static final String RESTORE_KEY = "npc_assembler:world_restore";
+    private static final int RESTORE_RETRY_TICKS = 20;
 
     public int x;
     public int y;
@@ -74,11 +76,13 @@ public abstract class WorldBlock extends Program {
         if (!lookAndSwing) {
             output.putBoolean("look_and_swing", false);
         }
+
         if (restore) {
             output.putBoolean("restore", true);
             if (restoreDelay != 0) {
                 output.putInt("restore_delay", restoreDelay);
             }
+
             if (restoreUnit != Wait.Unit.SECONDS) {
                 output.store("restore_unit", Wait.Unit.CODEC, restoreUnit);
             }
@@ -121,9 +125,11 @@ public abstract class WorldBlock extends Program {
         if (!lookAndSwing || npc == null) {
             return;
         }
+
         if (restores(context)) {
             rememberRotation(context, npc);
         }
+
         NpcBehavior.lookAt(npc, Vec3.atCenterOf(pos), lookTicks);
         swing(npc);
     }
@@ -147,7 +153,8 @@ public abstract class WorldBlock extends Program {
 
     /**
      * The loader's fake player, standing where the NPC stands, aiming at {@code pos} and holding a copy of
-     * the NPC's main hand item. Its inventory is emptied first.
+     * the NPC's main hand item. Its inventory is emptied first, and it is in survival whatever the server's
+     * default game mode is.
      */
     protected static ServerPlayer actor(BlockContext context, BlockPos pos) {
         ServerPlayer actor = Platform.INSTANCE.fakePlayer(context.level(), FAKE_PLAYER_PROFILE);
@@ -162,6 +169,7 @@ public abstract class WorldBlock extends Program {
         actor.moveTo(source.getX(), source.getY(), source.getZ(), yaw, pitch);
         actor.setYHeadRot(yaw);
         actor.setOnGround(true);
+        actor.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
         actor.getInventory().clearContent();
         actor.setItemInHand(InteractionHand.MAIN_HAND, heldItem(context).copy());
         return actor;
@@ -176,6 +184,7 @@ public abstract class WorldBlock extends Program {
         if (context.npc() instanceof LivingEntity living) {
             living.setItemSlot(EquipmentSlot.MAINHAND, actor.getMainHandItem().copy());
         }
+
         actor.getInventory().clearContent();
     }
 
@@ -184,23 +193,47 @@ public abstract class WorldBlock extends Program {
         ServerLevel level = context.level();
         BlockPos at = pos.immutable();
         BlockState state = level.getBlockState(at);
-        BlockEntity blockEntity = level.getBlockEntity(at);
-        CompoundTag data = blockEntity != null ? saveBlockEntity(blockEntity, level) : null;
-        onRestore(context, () -> {
-            level.setBlock(at, state, Block.UPDATE_ALL);
-            BlockEntity restored = level.getBlockEntity(at);
-            if (data != null && restored != null) {
-                loadBlockEntity(restored, data, level);
-                restored.setChanged();
-                level.sendBlockUpdated(at, state, state, Block.UPDATE_ALL);
-            }
-        });
+        CompoundTag data = blockEntityData(level, at);
+        onRestore(context, () -> restoreBlock(level, at, state, data));
+    }
+
+    private static void restoreBlock(ServerLevel level, BlockPos pos, BlockState state, @Nullable CompoundTag data) {
+        if (!level.isLoaded(pos)) {
+            // wait for the chunk instead of forcing it to load
+            WorldRestores.schedule(RESTORE_RETRY_TICKS, () -> restoreBlock(level, pos, state, data));
+            return;
+        }
+
+        level.setBlock(pos, state, Block.UPDATE_ALL);
+        loadBlockEntityData(level, pos, data);
+    }
+
+    // The data of the block entity at pos, or null when there is none.
+    protected static @Nullable CompoundTag blockEntityData(ServerLevel level, BlockPos pos) {
+        BlockEntity blockEntity = level.getBlockEntity(pos);
+        return blockEntity != null ? saveBlockEntity(blockEntity, level) : null;
+    }
+
+    protected static void loadBlockEntityData(ServerLevel level, BlockPos pos, @Nullable CompoundTag data) {
+        BlockEntity blockEntity = level.getBlockEntity(pos);
+        if (data == null || blockEntity == null) {
+            return;
+        }
+
+        loadBlockEntity(blockEntity, data, level);
+        blockEntity.setChanged();
+        BlockState state = level.getBlockState(pos);
+        level.sendBlockUpdated(pos, state, state, Block.UPDATE_ALL);
     }
 
     protected final void rememberHeldItem(BlockContext context) {
         if (context.npc() instanceof LivingEntity living) {
             ItemStack held = living.getMainHandItem().copy();
-            onRestore(context, () -> living.setItemSlot(EquipmentSlot.MAINHAND, held.copy()));
+            onRestore(context, () -> {
+                if (!living.isRemoved()) {
+                    living.setItemSlot(EquipmentSlot.MAINHAND, held.copy());
+                }
+            });
         }
     }
 
@@ -211,6 +244,10 @@ public abstract class WorldBlock extends Program {
         float bodyRot = npc instanceof LivingEntity living ? living.yBodyRot : yRot;
         Rotations headPose = npc instanceof ArmorStand stand ? stand.getHeadPose() : null;
         onRestore(context, () -> {
+            if (npc.isRemoved()) {
+                return;
+            }
+
             NpcBehavior.stopLookingAt(npc);
             npc.setYRot(yRot);
             npc.setXRot(xRot);
@@ -218,6 +255,7 @@ public abstract class WorldBlock extends Program {
             if (npc instanceof LivingEntity living) {
                 living.setYBodyRot(bodyRot);
             }
+
             if (npc instanceof ArmorStand stand && headPose != null) {
                 stand.setHeadPose(headPose);
             }
@@ -235,8 +273,10 @@ public abstract class WorldBlock extends Program {
                     WorldRestores.schedule(created.get(i).delayTicks(), created.get(i).action());
                 }
             });
+
             return created;
         });
+
         undos.add(new Undo(restoreDelayTicks(), action));
     }
 

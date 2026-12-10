@@ -1,5 +1,4 @@
 package net.to0pa.npc_assembler.impl.neoforge;
-import org.jetbrains.annotations.ApiStatus;
 
 //? if neoforge {
 /*import net.neoforged.api.distmarker.Dist;
@@ -8,6 +7,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.to0pa.npc_assembler.NpcAssembler;
 import net.to0pa.npc_assembler.client.impl.neoforge.NeoForgeClient;
+import org.jetbrains.annotations.ApiStatus;
 
 @ApiStatus.Internal
 @Mod(NpcAssembler.MOD_ID)

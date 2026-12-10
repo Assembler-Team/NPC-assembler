@@ -1,6 +1,5 @@
 package net.to0pa.npc_assembler.impl.server;
 
-import net.minecraft.server.MinecraftServer;
 import net.to0pa.npc_assembler.NpcAssembler;
 import org.jetbrains.annotations.ApiStatus;
 
@@ -24,11 +23,12 @@ public final class WorldRestores {
         PENDING.add(new Pending(currentTick + Math.max(0, delayTicks), action));
     }
 
-    public static void tick(MinecraftServer server) {
+    public static void tick() {
         currentTick++;
         if (PENDING.isEmpty()) {
             return;
         }
+
         List<Runnable> due = new ArrayList<>();
         Iterator<Pending> iterator = PENDING.iterator();
         while (iterator.hasNext()) {
@@ -38,6 +38,7 @@ public final class WorldRestores {
                 iterator.remove();
             }
         }
+
         for (Runnable action : due) {
             try {
                 action.run();

@@ -1,5 +1,4 @@
 package net.to0pa.npc_assembler.client.impl.fabric;
-import org.jetbrains.annotations.ApiStatus;
 
 //? if fabric {
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
@@ -14,6 +13,7 @@ import net.minecraft.world.entity.EntityType;
 import net.to0pa.npc_assembler.client.PlatformClient;
 import net.to0pa.npc_assembler.impl.fabric.FabricPlatformImpl;
 import net.to0pa.npc_assembler.impl.network.NpcPacket;
+import org.jetbrains.annotations.ApiStatus;
 //? if <1.21 {
 /*import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.minecraft.network.FriendlyByteBuf;

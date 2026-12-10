@@ -1,5 +1,4 @@
 package net.to0pa.npc_assembler.impl.fabric;
-import org.jetbrains.annotations.ApiStatus;
 
 //? if fabric {
 import dev.kikugie.fletching_table.fabric.Entrypoint;
@@ -15,6 +14,7 @@ import net.to0pa.npc_assembler.NpcAssembler;
 import net.to0pa.npc_assembler.impl.npc.NpcBehavior;
 import net.to0pa.npc_assembler.impl.server.DialogCommand;
 import net.to0pa.npc_assembler.impl.server.DialogManager;
+import org.jetbrains.annotations.ApiStatus;
 
 @ApiStatus.Internal
 @Entrypoint

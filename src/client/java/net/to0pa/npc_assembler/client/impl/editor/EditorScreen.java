@@ -602,7 +602,8 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         for (BlockCategory category : paletteCategories()) {
             y += PALETTE_CATEGORY_MARGIN;
             Component title = Component.translatable(category.translationKey()).withStyle(ChatFormatting.BOLD);
-            EditorSkin.FoldButton.drawArrow(graphics, 8, y, FOLDED_PALETTE.contains(category.translationKey()));
+            EditorSkin.FoldButton.drawArrow(graphics, 8, y,
+                    EditorSkin.FoldArrow.of(FOLDED_PALETTE.contains(category.translationKey())));
             int titleX = 8 + EditorSkin.FoldButton.ARROW_SIZE + 3;
             graphics.drawString(font, title, titleX, y, theme.sidebarText, false);
             int lineX = titleX + font.width(title) + 4;
