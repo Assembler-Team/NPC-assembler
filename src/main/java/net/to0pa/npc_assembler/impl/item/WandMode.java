@@ -13,10 +13,11 @@ import java.util.Optional;
 @ApiStatus.Internal
 public enum WandMode implements StringRepresentable {
     EDIT("edit", Optional.empty()),
+    SUMMON("summon", Optional.empty()),
     MOVE("move", Optional.of(new MoveNpcTool())),
     COPY("copy", Optional.of(new CopyNpcTool())),
-    REMOVE("remove", Optional.empty()),
-    SUMMON("summon", Optional.empty());
+    COPY_PROGRAM("copy_program", Optional.empty()),
+    REMOVE("remove", Optional.empty());
 
     public static final StreamCodec<ByteBuf, WandMode> STREAM_CODEC = ByteBufCodecs.idMapper(WandMode::byIndex, WandMode::ordinal);
 

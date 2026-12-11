@@ -43,6 +43,21 @@ public interface BlockPanel {
 
     void toggle(String key, boolean value, Consumer<Boolean> setter);
 
+    /**
+     * Gives the next setting built ({@link #textField}, {@link #intField}, {@link #numberField},
+     * {@link #choice} or {@link #toggle}) the coin button that turns it external: the block then gets a
+     * line with a hole for a value block. {@code key} is one of the block's
+     * {@link net.to0pa.npc_assembler.api.Program#externalSettings()} (its {@link net.to0pa.npc_assembler.api.ExternalSetting#key()}).
+     * Read the setting with {@link net.to0pa.npc_assembler.api.Program#valueOf} when the block runs.
+     */
+    default void external(String key) {}
+
+    /**
+     * Puts the next {@code widths.length} settings (fields, choices, toggles) side by side on one row,
+     * sized by the given proportions. Give them no caption ({@code key} null); put one {@link #caption} above.
+     */
+    default void row(float... widths) {}
+
     EditBox textField(String key, String value, int maxLength, Consumer<String> setter);
 
     /**

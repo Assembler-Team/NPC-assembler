@@ -22,7 +22,9 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.to0pa.npc_assembler.Platform;
 import net.to0pa.npc_assembler.api.BlockContext;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import net.to0pa.npc_assembler.impl.npc.NpcBehavior;
@@ -60,6 +62,23 @@ public abstract class WorldBlock extends Program {
     public int restoreDelay;
     public Wait.Unit restoreUnit = Wait.Unit.SECONDS;
 
+    // The settings every World block can turn external. x, y and z share the "Position" line,
+    // the revert delay and its unit the "Revert after" line (like Wait's time).
+    public static final ExternalSetting<Double> X_SETTING =
+            new ExternalSetting<>("x", "npc_assembler.editor.line.walk_position", ValueType.NUMBER, "position");
+    public static final ExternalSetting<Double> Y_SETTING =
+            new ExternalSetting<>("y", "npc_assembler.editor.line.walk_position", ValueType.NUMBER, "position");
+    public static final ExternalSetting<Double> Z_SETTING =
+            new ExternalSetting<>("z", "npc_assembler.editor.line.walk_position", ValueType.NUMBER, "position");
+    public static final ExternalSetting<Boolean> LOOK_SETTING =
+            new ExternalSetting<>("look_and_swing", "npc_assembler.editor.line.world_look_swing", ValueType.BOOLEAN);
+    public static final ExternalSetting<Boolean> RESTORE_SETTING =
+            new ExternalSetting<>("restore", "npc_assembler.editor.line.world_restore", ValueType.BOOLEAN);
+    public static final ExternalSetting<Double> DELAY_SETTING =
+            new ExternalSetting<>("restore_delay", "npc_assembler.editor.line.world_restore_delay", ValueType.NUMBER, "restore_delay");
+    public static final ExternalSetting<Wait.Unit> UNIT_SETTING =
+            new ExternalSetting<>("restore_unit", "npc_assembler.editor.line.world_restore_delay", Wait.UNIT_VALUE, "restore_delay");
+
     protected WorldBlock(String id, int x, int y, int z) {
         super(id);
         this.x = x;
@@ -69,6 +88,73 @@ public abstract class WorldBlock extends Program {
 
     public int restoreDelayTicks() {
         return restoreDelay * restoreUnit.ticks;
+    }
+
+    /**
+     * The block's own settings that can be turned external, then the shared ones (position first).
+     */
+    protected static List<ExternalSetting<?>> worldSettings(ExternalSetting<?>... own) {
+        List<ExternalSetting<?>> settings = new ArrayList<>(List.of(X_SETTING, Y_SETTING, Z_SETTING));
+        settings.addAll(List.of(own));
+        settings.addAll(List.of(LOOK_SETTING, RESTORE_SETTING, DELAY_SETTING, UNIT_SETTING));
+        return List.copyOf(settings);
+    }
+
+    @Override
+    public @Nullable Object ownValue(ExternalSetting<?> setting) {
+        if (setting == X_SETTING) {
+            return (double) x;
+        } else if (setting == Y_SETTING) {
+            return (double) y;
+        } else if (setting == Z_SETTING) {
+            return (double) z;
+        } else if (setting == LOOK_SETTING) {
+            return lookAndSwing;
+        } else if (setting == RESTORE_SETTING) {
+            return restore;
+        } else if (setting == DELAY_SETTING) {
+            return (double) restoreDelay;
+        } else if (setting == UNIT_SETTING) {
+            return restoreUnit;
+        }
+        return null;
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        if (value instanceof Double number) {
+            if (setting == X_SETTING) {
+                x = toCoordinate(number);
+            } else if (setting == Y_SETTING) {
+                y = toCoordinate(number);
+            } else if (setting == Z_SETTING) {
+                z = toCoordinate(number);
+            } else if (setting == DELAY_SETTING) {
+                restoreDelay = Wait.clampAmount(number);
+            }
+        } else if (value instanceof Boolean on) {
+            if (setting == LOOK_SETTING) {
+                lookAndSwing = on;
+            } else if (setting == RESTORE_SETTING) {
+                restore = on;
+            }
+        } else if (setting == UNIT_SETTING && value instanceof Wait.Unit unit) {
+            restoreUnit = unit;
+        }
+    }
+
+    protected static int toCoordinate(double number) {
+        return Double.isNaN(number) ? 0 : (int) Math.round(Mth.clamp(number, -30_000_000, 30_000_000));
+    }
+
+    // The shared settings while the block runs: a value block in the setting's hole wins over the menu value.
+    protected final boolean looksAndSwings(BlockContext context) {
+        return valueOf(LOOK_SETTING, lookAndSwing, context);
+    }
+
+    private int restoreDelayTicks(BlockContext context) {
+        return Wait.clampAmount(valueOf(DELAY_SETTING, (double) restoreDelay, context))
+                * valueOf(UNIT_SETTING, restoreUnit, context).ticks;
     }
 
     protected final void writeCommon(ValueOutput output) {
@@ -105,15 +191,18 @@ public abstract class WorldBlock extends Program {
         copy.restore = restore;
         copy.restoreDelay = restoreDelay;
         copy.restoreUnit = restoreUnit;
-        return copy;
+        return copyExternals(copy);
     }
 
     protected final BlockPos target(BlockContext context) {
+        int x = toCoordinate(valueOf(X_SETTING, (double) this.x, context));
+        int y = toCoordinate(valueOf(Y_SETTING, (double) this.y, context));
+        int z = toCoordinate(valueOf(Z_SETTING, (double) this.z, context));
         return context.program().info.resolve(x, y, z, context.source().blockPosition());
     }
 
     protected final boolean restores(BlockContext context) {
-        return restore || context.isTest();
+        return valueOf(RESTORE_SETTING, restore, context) || context.isTest();
     }
 
     /**
@@ -122,7 +211,7 @@ public abstract class WorldBlock extends Program {
      */
     protected final void lookAndSwing(BlockContext context, BlockPos pos, int lookTicks) {
         Entity npc = context.npc();
-        if (!lookAndSwing || npc == null) {
+        if (!looksAndSwings(context) || npc == null) {
             return;
         }
 
@@ -277,7 +366,7 @@ public abstract class WorldBlock extends Program {
             return created;
         });
 
-        undos.add(new Undo(restoreDelayTicks(), action));
+        undos.add(new Undo(restoreDelayTicks(context), action));
     }
 
     private static CompoundTag saveBlockEntity(BlockEntity blockEntity, ServerLevel level) {

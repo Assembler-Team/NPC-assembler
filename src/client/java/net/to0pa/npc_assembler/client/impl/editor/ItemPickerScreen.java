@@ -16,9 +16,15 @@ import net.to0pa.npc_assembler.impl.theme.Theme;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.level.block.Block;
+import org.jspecify.annotations.Nullable;
 import java.util.function.Supplier;
 
 // Picks an item like the creative inventory, plus a tab with the player's inventory.
@@ -52,8 +58,22 @@ public final class ItemPickerScreen extends PickerScreen<ItemStack> {
     private int rows;
     private EditBox search;
 
+    // the block of the last pick in block mode (null when the pick was not a block)
+    static @Nullable Block lastPickedBlock;
+
+    // block mode (the Block value block): only blocks are listed, plus a tab of the blocks that have no item
+    private final boolean blocks;
+    private final Predicate<ItemStack> filter;
+    private final Map<ItemStack, Block> itemless = new IdentityHashMap<>();
+
     public ItemPickerScreen(EditorScreen parent, Consumer<ItemStack> onPick) {
-        super(parent, onPick, Component.translatable("npc_assembler.picker.title"));
+        this(parent, false, onPick);
+    }
+
+    public ItemPickerScreen(EditorScreen parent, boolean blocks, Consumer<ItemStack> onPick) {
+        super(parent, onPick, Component.translatable(blocks ? "npc_assembler.picker.block_title" : "npc_assembler.picker.title"));
+        this.blocks = blocks;
+        this.filter = blocks ? stack -> stack.getItem() instanceof BlockItem || itemless.containsKey(stack) : stack -> true;
     }
 
     @Override
@@ -96,13 +116,26 @@ public final class ItemPickerScreen extends PickerScreen<ItemStack> {
         var level = minecraft.level;
         CreativeModeTabs.tryRebuildTabContents(level.enabledFeatures(), true, level.registryAccess());
         CreativeModeTab all = CreativeModeTabs.searchTab();
-        tabs.add(new Tab(Component.translatable("npc_assembler.picker.all"), new ItemStack(Items.COMPASS),
-                () -> new ArrayList<>(all.getDisplayItems()), false));
+        List<ItemStack> others = blocks ? BlockIcons.itemlessBlocks(itemless) : List.of();
+        tabs.add(new Tab(Component.translatable("npc_assembler.picker.all"), new ItemStack(Items.COMPASS), () -> {
+            List<ItemStack> items = new ArrayList<>(all.getDisplayItems());
+            items.addAll(others);
+            return items;
+        }, false));
         for (CreativeModeTab creative : CreativeModeTabs.tabs()) {
             if (creative.getType() == CreativeModeTab.Type.CATEGORY && creative.shouldDisplay()) {
                 List<ItemStack> items = new ArrayList<>(creative.getDisplayItems());
+                items.removeIf(filter.negate());
+                if (items.isEmpty()) {
+                    continue; // nothing to pick there (filtered out)
+                }
                 tabs.add(new Tab(creative.getDisplayName(), creative.getIconItem(), () -> items, false));
             }
+        }
+        if (blocks) {
+            // water, fire, portals...: blocks no item places
+            tabs.add(new Tab(Component.translatable("npc_assembler.picker.other_blocks"), new ItemStack(Items.BARRIER),
+                    () -> others, false));
         }
         tabs.add(new Tab(Component.translatable("npc_assembler.picker.inventory"), new ItemStack(Items.CHEST), () -> {
             List<ItemStack> items = new ArrayList<>();
@@ -124,6 +157,9 @@ public final class ItemPickerScreen extends PickerScreen<ItemStack> {
         List<ItemStack> source = query.isEmpty() || current.inventory ? current.items.get() : tabs.get(0).items.get();
         List<ItemStack> result = new ArrayList<>();
         for (ItemStack stack : source) {
+            if (!filter.test(stack)) {
+                continue;
+            }
             if (query.isEmpty() || stack.getHoverName().getString().toLowerCase(Locale.ROOT).contains(query)
                     || ItemData.itemId(stack).contains(query)) {
                 result.add(stack);
@@ -281,6 +317,7 @@ public final class ItemPickerScreen extends PickerScreen<ItemStack> {
     @Override
     protected void pick(ItemStack stack) {
         lastPickFromInventory = tabs.get(tab).inventory;
+        lastPickedBlock = itemless.containsKey(stack) ? itemless.get(stack) : BlockIcons.placedBy(stack);
         lastTab = tab;
         super.pick(stack.copy());
     }

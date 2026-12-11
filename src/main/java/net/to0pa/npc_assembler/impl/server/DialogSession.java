@@ -225,12 +225,12 @@ final class DialogSession {
         Map<String, String> variables = Map.of("player", player.getName().getString(),
                 "selfUuid", (npc != null ? npc : player).getStringUUID());
         List<String> pages = new ArrayList<>();
-        for (String page : dialog.pages) {
-            pages.add(RichText.fill(page, variables));
+        for (int i = 0; i < dialog.pages.size(); i++) {
+            pages.add(RichText.fill(dialog.page(i, context), variables));
         }
         List<AnswerView> answers = new ArrayList<>();
-        for (Dialog.Answer answer : dialog.answers) {
-            answers.add(new AnswerView(RichText.fill(answer.text, variables), answer.key));
+        for (int i = 0; i < dialog.answers.size(); i++) {
+            answers.add(new AnswerView(RichText.fill(dialog.answerText(i, context), variables), dialog.answers.get(i).key));
         }
         PacketDistributor.sendToPlayer(player, new ClientboundShowDialog(sequence, npc == null ? -1 : npc.getId(),
                 program.info, pages, answers, dialog.answers.isEmpty() && continuesAfter()));
@@ -254,7 +254,7 @@ final class DialogSession {
     }
 
     private boolean openTrades(Trade block) {
-        NpcMerchant trader = new NpcMerchant(block, player.level().registryAccess(), () -> resumeAfterTrade = true);
+        NpcMerchant trader = new NpcMerchant(block.offers(context), player.level().registryAccess(), () -> resumeAfterTrade = true);
         if (!trader.hasOffers()) {
             return false;
         }

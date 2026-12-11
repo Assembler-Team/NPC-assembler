@@ -12,6 +12,7 @@ import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineEditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.network.chat.Component;
@@ -21,7 +22,9 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
 import net.to0pa.npc_assembler.NpcAssembler;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.NpcProgram;
 import net.to0pa.npc_assembler.api.Program;
 import net.to0pa.npc_assembler.client.api.BlockEditors;
@@ -75,6 +78,15 @@ public final class Inspector implements BlockPanel {
     private int foldedFrom = -1;
     private int foldedLabels;
     private Consumer<GuiGraphics> foldedSwatch;
+    // set by external(key): the next setting built gets the external coin (see takeExternal)
+    private ExternalSetting<?> pendingExternal;
+    // set by row(...): the next widgets share one row (see slot / endSlot)
+    private float[] row;
+    private int rowIndex;
+    private int rowX;
+    private int rowHeight;
+    private boolean rowCoin;
+    private String rowCoinLine;
 
     private enum BaseMenu {MAIN, CHAT, ENTITY}
 
@@ -138,6 +150,8 @@ public final class Inspector implements BlockPanel {
         };
         cursorY = y + PAD;
         foldedFrom = -1;
+        pendingExternal = null;
+        row = null;
 
         boolean submenu = target == BASE && baseMenu != BaseMenu.MAIN;
         Component title;
@@ -536,10 +550,12 @@ public final class Inspector implements BlockPanel {
         add(small(bx + 36, "plus", "npc_assembler.editor.page_add", dialog.pages.size() < Dialog.MAX_PAGES, () -> {
             screen.pushUndo();
             dialog.pages.add(page + 1, "");
+            dialog.shiftPageExternals(page + 1, 1);
             page++;
         }));
         add(small(bx + 54, "minus", "npc_assembler.editor.page_remove", dialog.pages.size() > 1, () -> {
             screen.pushUndo();
+            dialog.shiftPageExternals(page, -1);
             dialog.pages.remove(page);
             page = Math.max(0, page - 1);
         }));
@@ -556,6 +572,13 @@ public final class Inspector implements BlockPanel {
         });
         add(text);
         add(pen(x + WIDTH - PAD - 16, text::getValue, Dialog.MAX_PAGE_LENGTH, newText -> dialog.pages.set(editedPage, newText)));
+        if (page < Dialog.MAX_PAGES) {
+            // the page's coin, centred under its pen: the page's text can come from a Text value block
+            int coinY = cursorY;
+            cursorY += 20;
+            externalButton(Dialog.pageSetting(page), text, ExternalButton.HEIGHT, x + WIDTH - PAD - 16 + (16 - ExternalButton.WIDTH) / 2);
+            cursorY = coinY;
+        }
         cursorY += 62 + GAP + 10;
 
         category("npc_assembler.editor.answers");
@@ -567,8 +590,14 @@ public final class Inspector implements BlockPanel {
         for (int i = 0; i < dialog.answers.size(); i++) {
             Dialog.Answer answer = dialog.answers.get(i);
             int index = i;
-            EditBox box = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 2 - 40, FIELD_H, Component.empty())
+            // the answer's coin at the far right, after its pen and remove buttons
+            int coinRoom = i < Dialog.MAX_ANSWERS ? ExternalButton.SPACE : 0;
+            int answerW = WIDTH - PAD * 2 - 40 - coinRoom;
+            EditBox box = new EditorSkin.Field(font, x + PAD, cursorY, answerW, FIELD_H, Component.empty())
                     .withVariables(VariableCompleter.NAMES);
+            if (i < Dialog.MAX_ANSWERS) {
+                externalButton(Dialog.answerSetting(i), box, FIELD_H);
+            }
             box.setMaxLength(ANSWER_LENGTH);
             box.setValue(answer.text);
             box.setResponder(newValue -> {
@@ -576,9 +605,10 @@ public final class Inspector implements BlockPanel {
                 screen.markEdited();
             });
             add(box);
-            add(pen(x + WIDTH - PAD - 36, box::getValue, ANSWER_LENGTH, newText -> answer.text = newText));
-            add(small(x + WIDTH - PAD - 16, "close", "npc_assembler.editor.answer_remove", true, () -> {
+            add(pen(x + WIDTH - PAD - 36 - coinRoom, box::getValue, ANSWER_LENGTH, newText -> answer.text = newText));
+            add(small(x + WIDTH - PAD - 16 - coinRoom, "close", "npc_assembler.editor.answer_remove", true, () -> {
                 screen.pushUndo();
+                dialog.removeAnswerExternal(index);
                 dialog.answers.remove(index);
             }));
             cursorY += FIELD_H + 2;
@@ -596,8 +626,10 @@ public final class Inspector implements BlockPanel {
     }
 
     void buildCommand(Command command) {
-        MultiLineEditBox box = new EditorSkin.Area(screen.font(), x + PAD, cursorY, WIDTH - PAD * 2, 70,
+        // the coin at the box's top right: a Text value block can give the commands (one per line)
+        MultiLineEditBox box = new EditorSkin.Area(screen.font(), x + PAD, cursorY, WIDTH - PAD * 2 - ExternalButton.SPACE, 70,
                 Component.translatable("npc_assembler.editor.commands_hint"), Component.empty());
+        externalButton(Command.COMMANDS_SETTING, box, FIELD_H);
         box.setCharacterLimit(4000);
         box.setValue(String.join("\n", command.commands));
         box.setValueListener(value -> {
@@ -630,21 +662,28 @@ public final class Inspector implements BlockPanel {
             }
             labels.add(new Label(Component.translatable("npc_assembler.editor.trade_number", i + 1), x + PAD, cursorY + 4,
                     theme.panelText));
+            // each item row and the uses get a coin at the far right (an item and its amount turn external together)
+            boolean coins = i < Trade.MAX_TRADES;
+            int coinRoom = coins ? ExternalButton.SPACE : 0;
             add(small(x + WIDTH - PAD - 16, "close", "npc_assembler.editor.trade_remove", true, () -> {
                 screen.pushUndo();
+                block.removeTradeExternals(index);
                 block.trades.remove(index);
             }));
             cursorY += 18;
-            itemRow(font, trade, Trade.Slot.COST_A, "npc_assembler.editor.trade_cost");
-            itemRow(font, trade, Trade.Slot.COST_B, "npc_assembler.editor.trade_cost_b");
-            itemRow(font, trade, Trade.Slot.RESULT, "npc_assembler.editor.trade_result");
+            itemRow(font, trade, i, Trade.Slot.COST_A, "npc_assembler.editor.trade_cost");
+            itemRow(font, trade, i, Trade.Slot.COST_B, "npc_assembler.editor.trade_cost_b");
+            itemRow(font, trade, i, Trade.Slot.RESULT, "npc_assembler.editor.trade_result");
             labels.add(new Label(Component.translatable("npc_assembler.editor.trade_uses"), x + PAD, cursorY + 4,
                     theme.panelText));
-            EditBox uses = new EditorSkin.Field(font, x + WIDTH - PAD - TRADE_COUNT_W, cursorY, TRADE_COUNT_W, FIELD_H,
+            EditBox uses = new EditorSkin.Field(font, x + WIDTH - PAD - TRADE_COUNT_W - coinRoom, cursorY, TRADE_COUNT_W, FIELD_H,
                     Component.translatable("npc_assembler.editor.trade_uses"));
             uses.setMaxLength(3);
             uses.setValue(Integer.toString(trade.maxUses));
             uses.setResponder(text -> parseInt(text, newValue -> trade.maxUses = clamp(newValue, 1, Trade.MAX_USES)));
+            if (coins) {
+                externalButton(Trade.usesSetting(i), uses, FIELD_H);
+            }
             add(uses);
             cursorY += FIELD_H + GAP + 6;
         }
@@ -664,10 +703,12 @@ public final class Inspector implements BlockPanel {
     private static final int TRADE_COUNT_W = 28;
 
     // An item slot, id field and count field on one line. Picked items keep their custom data.
-    private void itemRow(Font font, Trade.Offer trade, Trade.Slot slot, String hintKey) {
+    private void itemRow(Font font, Trade.Offer trade, int index, Trade.Slot slot, String hintKey) {
+        boolean coin = index < Trade.MAX_TRADES;
+        int coinRoom = coin ? ExternalButton.SPACE : 0;
         int rowY = cursorY;
         int fieldX = x + PAD + 22;
-        int fieldW = WIDTH - PAD * 2 - 22 - 4 - TRADE_COUNT_W;
+        int fieldW = WIDTH - PAD * 2 - 22 - 4 - TRADE_COUNT_W - coinRoom;
         HolderLookup.Provider registries = screen.registries();
         ItemStack[] shown = {trade.stack(slot, registries)};
         EditorSkin.Field box = new EditorSkin.Field(font, fieldX, rowY, fieldW, FIELD_H, Component.translatable(hintKey));
@@ -693,7 +734,7 @@ public final class Inspector implements BlockPanel {
             screen.markEdited();
         });
         add(box);
-        EditBox amount = new EditorSkin.Field(font, x + WIDTH - PAD - TRADE_COUNT_W, rowY, TRADE_COUNT_W, FIELD_H,
+        EditBox amount = new EditorSkin.Field(font, x + WIDTH - PAD - TRADE_COUNT_W - coinRoom, rowY, TRADE_COUNT_W, FIELD_H,
                 Component.translatable("npc_assembler.editor.trade_count_field"));
         amount.setMaxLength(2);
         amount.setValue(Integer.toString(trade.count(slot)));
@@ -702,7 +743,7 @@ public final class Inspector implements BlockPanel {
             shown[0] = trade.stack(slot, registries);
         }));
         add(amount);
-        add(new EditorSkin.ItemSlot(x + PAD, rowY - 1, Component.translatable("npc_assembler.editor.trade_pick"),
+        EditorSkin.ItemSlot itemSlot = add(new EditorSkin.ItemSlot(x + PAD, rowY - 1, Component.translatable("npc_assembler.editor.trade_pick"),
                 () -> shown[0].isEmpty() && !trade.id(slot).isBlank() ? new ItemStack(Items.BARRIER) : shown[0],
                 () -> screen.openItemPicker(picked -> {
                     screen.pushUndo();
@@ -718,6 +759,16 @@ public final class Inspector implements BlockPanel {
                     }
                     screen.markEdited();
                 })));
+        if (coin) {
+            // the item from an Item value block, the amount from a Number value block
+            externalButton(Trade.itemSetting(index, slot), box, FIELD_H);
+            if (filled(Trade.itemSetting(index, slot))) {
+                lock(itemSlot);
+            }
+            if (filled(Trade.countSetting(index, slot))) {
+                lock(amount);
+            }
+        }
         cursorY += FIELD_H + 2;
     }
 
@@ -728,7 +779,8 @@ public final class Inspector implements BlockPanel {
         int chooseW = 50;
         int iconW = 18;
         int fieldX = x + PAD + iconW + 4;
-        EditBox id = new EditorSkin.Field(font, fieldX, cursorY, x + WIDTH - PAD * 2 - chooseW - fieldX, FIELD_H, Component.empty());
+        int coinRoom = ExternalButton.SPACE; // a Text value block can give the particle id
+        EditBox id = new EditorSkin.Field(font, fieldX, cursorY, x + WIDTH - PAD * 2 - chooseW - coinRoom - fieldX, FIELD_H, Component.empty());
         id.setMaxLength(200);
         id.setValue(block.particle);
         id.setCursorPosition(0);
@@ -746,71 +798,43 @@ public final class Inspector implements BlockPanel {
             EditorSkin.drawSlot(graphics, iconX, iconY);
             ParticlePickerScreen.drawParticle(graphics, block.particle, iconX + 1, iconY + 1, 16);
         });
-        add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openParticlePicker(picked -> {
+        Button choose = add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW - coinRoom, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openParticlePicker(picked -> {
             screen.pushUndo();
             block.particle = picked.getNamespace().equals("minecraft") ? picked.getPath() : picked.toString();
             screen.markEdited();
         })));
-        cursorY += FIELD_H + GAP;
-
-        caption("npc_assembler.editor.particle_offset");
-        int third = (WIDTH - PAD * 4) / 3;
-        double[] offsets = {block.x, block.y, block.z};
-        for (int i = 0; i < 3; i++) {
-            int axis = i;
-            EditBox field = new EditorSkin.Field(font, x + PAD + (third + PAD) * i, cursorY, third, FIELD_H, Component.empty());
-            field.setMaxLength(6);
-            field.setValue(formatSpeed(offsets[i]));
-            field.setResponder(text -> parseFloat(text, newValue -> {
-                double clamped = Particle.clampOffset(newValue);
-                switch (axis) {
-                    case 0 -> block.x = clamped;
-                    case 1 -> block.y = clamped;
-                    default -> block.z = clamped;
-                }
-            }));
-            add(field);
+        externalButton(Particle.PARTICLE_SETTING, id, FIELD_H);
+        if (filled(Particle.PARTICLE_SETTING)) {
+            lock(choose);
         }
         cursorY += FIELD_H + GAP;
 
-        int half = (WIDTH - PAD * 3) / 2;
-        labels.add(new Label(Component.translatable("npc_assembler.editor.particle_amount"), x + PAD, cursorY, theme.panelText));
-        labels.add(new Label(Component.translatable("npc_assembler.editor.particle_radius"), x + PAD * 2 + half, cursorY, theme.panelText));
-        cursorY += 12;
-        EditBox amount = new EditorSkin.Field(font, x + PAD, cursorY, half, FIELD_H, Component.empty());
-        amount.setMaxLength(4);
-        amount.setValue(Integer.toString(block.amount));
-        amount.setResponder(text -> parseInt(text, newValue -> block.amount = Particle.clampAmount(newValue)));
-        EditBox radius = new EditorSkin.Field(font, x + PAD * 2 + half, cursorY, half, FIELD_H, Component.empty());
-        radius.setMaxLength(5);
-        radius.setValue(formatSpeed(block.radius));
-        radius.setResponder(text -> parseFloat(text, newValue -> block.radius = Particle.clampRadius(newValue)));
-        add(amount);
-        add(radius);
-        cursorY += FIELD_H + GAP;
-
-        labels.add(new Label(Component.translatable("npc_assembler.editor.particle_speed"), x + PAD, cursorY, theme.panelText));
-        labels.add(new Label(Component.translatable("npc_assembler.editor.particle_gravity"), x + PAD * 2 + half, cursorY, theme.panelText));
-        cursorY += 12;
-        EditBox speed = new EditorSkin.Field(font, x + PAD, cursorY, half, FIELD_H, Component.empty());
-        speed.setMaxLength(5);
-        speed.setValue(formatSpeed(block.speed));
-        speed.setResponder(text -> parseFloat(text, newValue -> block.speed = Particle.clampSpeed(newValue)));
-        EditBox gravity = new EditorSkin.Field(font, x + PAD * 2 + half, cursorY, half, FIELD_H, Component.empty());
-        gravity.setMaxLength(5);
-        gravity.setValue(block.hasGravity() ? formatSpeed(block.gravity) : "");
-        gravity.setHint(Component.translatable("npc_assembler.editor.particle_gravity_default").withStyle(ChatFormatting.GRAY));
-        gravity.setResponder(text -> {
+        // each setting on its own row with its coin (x, y and z share one, like their holes on the block)
+        caption("npc_assembler.editor.particle_offset");
+        row(1, 1, 1);
+        external(Particle.X_SETTING.key());
+        numberField(null, block.x, value -> block.x = Particle.clampOffset(value));
+        external(Particle.Y_SETTING.key());
+        numberField(null, block.y, value -> block.y = Particle.clampOffset(value));
+        external(Particle.Z_SETTING.key());
+        numberField(null, block.z, value -> block.z = Particle.clampOffset(value));
+        external(Particle.AMOUNT_SETTING.key());
+        intField("npc_assembler.editor.particle_amount", block.amount, value -> block.amount = Particle.clampAmount(value));
+        external(Particle.RADIUS_SETTING.key());
+        numberField("npc_assembler.editor.particle_radius", block.radius, value -> block.radius = Particle.clampRadius(value));
+        external(Particle.SPEED_SETTING.key());
+        numberField("npc_assembler.editor.particle_speed", block.speed, value -> block.speed = Particle.clampSpeed(value));
+        // empty = the particle's own gravity
+        external(Particle.GRAVITY_SETTING.key());
+        EditBox gravity = field("npc_assembler.editor.particle_gravity", block.hasGravity() ? formatSpeed(block.gravity) : "", 5, text -> {
             if (text.isBlank()) {
                 block.gravity = Double.NaN;
                 screen.markEdited();
             } else {
-                parseFloat(text, newValue -> block.gravity = Mth.clamp(newValue, -5, 5));
+                parseFloat(text, newValue -> block.gravity = Particle.clampGravity(newValue));
             }
         });
-        add(speed);
-        add(gravity);
-        cursorY += FIELD_H + GAP;
+        gravity.setHint(Component.translatable("npc_assembler.editor.particle_gravity_default").withStyle(ChatFormatting.GRAY));
     }
 
     private static void previewTyping(SoundPacks.SoundPack pack, float speed) {
@@ -900,7 +924,8 @@ public final class Inspector implements BlockPanel {
         Theme theme = Theme.get();
         caption("npc_assembler.editor.sound_id");
         int chooseW = 50;
-        EditBox id = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 3 - chooseW, FIELD_H, Component.empty());
+        int coinRoom = ExternalButton.SPACE; // a Text value block can give the sound id
+        EditBox id = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 3 - chooseW - coinRoom, FIELD_H, Component.empty());
         id.setMaxLength(200);
         id.setValue(block.sound);
         id.setCursorPosition(0);
@@ -916,28 +941,22 @@ public final class Inspector implements BlockPanel {
             screen.markEdited();
         });
         add(id);
-        add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openSoundPicker(picked -> {
+        Button choose = add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW - coinRoom, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openSoundPicker(picked -> {
             screen.pushUndo();
             block.sound = picked.getNamespace().equals("minecraft") ? picked.getPath() : picked.toString();
             screen.markEdited();
         })));
+        externalButton(Sound.SOUND_SETTING, id, FIELD_H);
+        if (filled(Sound.SOUND_SETTING)) {
+            lock(choose);
+        }
         cursorY += FIELD_H + GAP;
 
-        int half = (WIDTH - PAD * 3) / 2;
-        labels.add(new Label(Component.translatable("npc_assembler.editor.sound_volume"), x + PAD, cursorY, theme.panelText));
-        labels.add(new Label(Component.translatable("npc_assembler.editor.sound_pitch"), x + PAD * 2 + half, cursorY, theme.panelText));
-        cursorY += 12;
-        EditBox volume = new EditorSkin.Field(font, x + PAD, cursorY, half, FIELD_H, Component.empty());
-        volume.setMaxLength(5);
-        volume.setValue(formatSpeed(block.volume));
-        volume.setResponder(text -> parseFloat(text, newValue -> block.volume = Sound.clampVolume(newValue)));
-        EditBox pitch = new EditorSkin.Field(font, x + PAD * 2 + half, cursorY, half, FIELD_H, Component.empty());
-        pitch.setMaxLength(5);
-        pitch.setValue(formatSpeed(block.pitch));
-        pitch.setResponder(text -> parseFloat(text, newValue -> block.pitch = Sound.clampPitch(newValue)));
-        add(volume);
-        add(pitch);
-        cursorY += FIELD_H + GAP;
+        // one per row, each with its coin
+        external(Sound.VOLUME_SETTING.key());
+        numberField("npc_assembler.editor.sound_volume", block.volume, value -> block.volume = Sound.clampVolume((float) value));
+        external(Sound.PITCH_SETTING.key());
+        numberField("npc_assembler.editor.sound_pitch", block.pitch, value -> block.pitch = Sound.clampPitch((float) value));
 
         caption("npc_assembler.editor.sound_heard_by");
         add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.empty(),
@@ -992,11 +1011,16 @@ public final class Inspector implements BlockPanel {
     }
 
     void buildWalk(Walk walk) {
-        Font font = screen.font();
         category("npc_assembler.editor.category.destination");
         caption(screen.program().info.relative ? "npc_assembler.editor.walk_offset" : "npc_assembler.editor.walk_position");
-        positionFields(new BlockPos(walk.x, walk.y, walk.z),
-                value -> walk.x = value, value -> walk.y = value, value -> walk.z = value);
+        // x, y and z on one row with one coin, like their holes on one block line
+        row(1, 1, 1);
+        external(Walk.X_SETTING.key());
+        intField(null, walk.x, value -> walk.x = value);
+        external(Walk.Y_SETTING.key());
+        intField(null, walk.y, value -> walk.y = value);
+        external(Walk.Z_SETTING.key());
+        intField(null, walk.z, value -> walk.z = value);
         // the NPC walks to the space on top of the clicked block
         choosePositionButton(PositionPicker.Mode.WALK, clicked -> {
             BlockPos here = walkPosition(screen.program(), clicked.above());
@@ -1005,30 +1029,24 @@ public final class Inspector implements BlockPanel {
             walk.z = here.getZ();
         });
         category("npc_assembler.editor.category.options");
+        external(Walk.TELEPORT_SETTING.key());
         toggle("npc_assembler.editor.walk_teleport", walk.teleport, text -> {
             walk.teleport = text;
             screen.rebuildInspector();
         });
-        if (!walk.teleport) {
-            caption("npc_assembler.editor.walk_speed");
-            EditBox speed = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H, Component.empty());
-            speed.setMaxLength(5);
-            speed.setValue(formatSpeed(walk.speed));
-            speed.setResponder(text -> {
-                try {
-                    walk.speed = Walk.clampSpeed(Double.parseDouble(text.trim().replace(',', '.')));
-                    screen.markEdited();
-                } catch (NumberFormatException ignored) {
-                    // wait for a valid number
-                }
-            });
-            add(speed);
-            cursorY += FIELD_H + GAP;
+        // a teleport has no speed and nothing to wait for, unless a value block decides whether it teleports
+        boolean walks = !walk.teleport || walk.isExternal(Walk.TELEPORT_SETTING.key());
+        if (walks) {
+            external(Walk.SPEED_SETTING.key());
+            numberField("npc_assembler.editor.walk_speed", walk.speed, value -> walk.speed = Walk.clampSpeed(value));
         }
+        external(Walk.FOLLOW_SETTING.key());
         toggle("npc_assembler.editor.walk_follow", walk.followPlayer, value -> walk.followPlayer = value);
-        if (!walk.teleport) {
+        if (walks) {
+            external(Walk.WAIT_SETTING.key());
             toggle("npc_assembler.editor.walk_wait", walk.waitArrival, value -> walk.waitArrival = value);
         }
+        external(Walk.RETURN_SETTING.key());
         toggle("npc_assembler.editor.walk_return", walk.returnAfter, value -> walk.returnAfter = value);
     }
 
@@ -1052,30 +1070,20 @@ public final class Inspector implements BlockPanel {
     void buildWorldPosition(WorldBlock block) {
         category("npc_assembler.editor.category.target_block");
         caption(screen.program().info.relative ? "npc_assembler.editor.walk_offset" : "npc_assembler.editor.walk_position");
-        positionFields(new BlockPos(block.x, block.y, block.z),
-                value -> block.x = value, value -> block.y = value, value -> block.z = value);
+        // x, y and z on one row with one coin, like their holes on one block line (as in Walk)
+        row(1, 1, 1);
+        external(WorldBlock.X_SETTING.key());
+        intField(null, block.x, value -> block.x = value);
+        external(WorldBlock.Y_SETTING.key());
+        intField(null, block.y, value -> block.y = value);
+        external(WorldBlock.Z_SETTING.key());
+        intField(null, block.z, value -> block.z = value);
         choosePositionButton(PositionPicker.Mode.BLOCK, clicked -> {
             BlockPos here = walkPosition(screen.program(), clicked);
             block.x = here.getX();
             block.y = here.getY();
             block.z = here.getZ();
         });
-    }
-
-    private void positionFields(BlockPos position, Consumer<Integer> setX, Consumer<Integer> setY, Consumer<Integer> setZ) {
-        int third = (WIDTH - PAD * 4) / 3;
-        positionField(x + PAD, third, position.getX(), setX);
-        positionField(x + PAD + third + PAD, third, position.getY(), setY);
-        positionField(x + PAD + (third + PAD) * 2, third, position.getZ(), setZ);
-        cursorY += FIELD_H + GAP;
-    }
-
-    private void positionField(int fieldX, int width, int value, Consumer<Integer> setter) {
-        EditBox field = new EditorSkin.Field(screen.font(), fieldX, cursorY, width, FIELD_H, Component.empty());
-        field.setMaxLength(9);
-        field.setValue(Integer.toString(value));
-        field.setResponder(text -> parseInt(text, setter));
-        add(field);
     }
 
     // Closes the editor until a block is clicked, then applies it as one undo step.
@@ -1110,7 +1118,7 @@ public final class Inspector implements BlockPanel {
         block.z = here.getZ();
     }
 
-    private static String formatSpeed(double speed) {
+    static String formatSpeed(double speed) {
         double rounded = Math.round(speed * 100) / 100.0;
         return rounded == Math.rint(rounded) ? Integer.toString((int) rounded) : Double.toString(rounded);
     }
@@ -1196,12 +1204,18 @@ public final class Inspector implements BlockPanel {
 
     @Override
     public EditBox displayTextField(String key, String value, int maxLength, Consumer<String> setter) {
+        ExternalSetting<?> external = pendingExternal; // taken by field(): the coin goes at the far right, after the pen
         EditBox box = field(key, value, maxLength, WIDTH - PAD * 2 - 20, newValue -> {
             setter.accept(newValue);
             screen.markEdited();
         }).withVariables(VariableCompleter.NAMES);
-        add(new EditorSkin.IconButton("pen", x + WIDTH - PAD - 16, box.getY(), 16,
+        int penX = x + WIDTH - PAD - 16 - (external != null ? ExternalButton.SPACE : 0);
+        // the box's own y is its text's (inset inside the frame): the pen lines up with the frame
+        AbstractWidget pen = add(new EditorSkin.IconButton("pen", penX, box.getY() - (FIELD_H - 8) / 2, 16,
                 Component.translatable("npc_assembler.editor.open_text_editor"), button -> openTextEditor(box.getValue(), maxLength, setter)));
+        if (external != null && filled(external)) {
+            lock(pen);
+        }
         return box;
     }
 
@@ -1223,30 +1237,68 @@ public final class Inspector implements BlockPanel {
         if (key != null) {
             caption(key);
         }
-        EditorSkin.Field box = new EditorSkin.Field(screen.font(), x + PAD, cursorY, width, FIELD_H,
+        ExternalSetting<?> external = takeExternal();
+        int[] slot = slot(external, width);
+        // in a row, as tall as the choice buttons next to it
+        int fieldH = row != null ? FIELD_H + 2 : FIELD_H;
+        EditorSkin.Field box = new EditorSkin.Field(screen.font(), slot[0], cursorY, slot[1], fieldH,
                 key != null ? Component.translatable(key) : Component.empty());
+        if (external != null) {
+            externalButton(external, box, fieldH);
+        }
         box.setMaxLength(maxLength);
         box.setValue(value);
         box.setCursorPosition(0);
         box.setHighlightPos(0);
         box.setResponder(responder);
         add(box);
-        cursorY += FIELD_H + GAP;
+        endSlot(fieldH + GAP);
         return box;
     }
 
     @Override
     public void itemField(String key, ItemSpec item) {
+        itemField(key, item, false, true);
+    }
+
+    // An item field that only takes blocks (the Block value block): no amount, and the picker lists only blocks.
+    void blockField(String key, ItemSpec item) {
+        itemField(key, item, true, false);
+    }
+
+    // An item field without the amount (the Item value block: amounts come from Number value blocks).
+    void itemOnlyField(String key, ItemSpec item) {
+        itemField(key, item, false, false);
+    }
+
+    // A widget made read-only: a value block gives its value.
+    private static void lock(AbstractWidget widget) {
+        widget.active = false;
+        if (widget instanceof EditBox box) {
+            box.setEditable(false);
+        }
+        widget.setTooltip(Tooltip.create(Component.translatable("npc_assembler.editor.external_filled")));
+    }
+
+    private static boolean isBlock(String id) {
+        return BlockIcons.isBlock(id);
+    }
+
+    private void itemField(String key, ItemSpec item, boolean blocksOnly, boolean withAmount) {
         if (key != null) {
             caption(key);
         }
+        ExternalSetting<?> external = takeExternal();
         Font font = screen.font();
-        int countW = 40;
+        int countW = withAmount ? 40 : 0;
+        int coinRoom = external != null ? ExternalButton.SPACE : 0;
         int rowY = cursorY;
         int fieldX = x + PAD + 22;
-        int fieldW = WIDTH - PAD * 2 - 22 - 4 - countW;
+        int fieldW = WIDTH - PAD * 2 - 22 - (withAmount ? 4 : 0) - countW - coinRoom;
         HolderLookup.Provider registries = screen.registries();
-        ItemStack[] shown = {item.stack(registries)};
+        // a block value holds a block id (water and fire have no item), shown by its item or a stand-in
+        Supplier<ItemStack> icon = blocksOnly ? () -> BlockIcons.icon(item.id) : () -> item.stack(registries);
+        ItemStack[] shown = {icon.get()};
         EditorSkin.Field box = new EditorSkin.Field(font, fieldX, rowY, fieldW, FIELD_H, Component.translatable("npc_assembler.editor.item_id"));
         box.setMaxLength(100);
         box.setValue(item.id);
@@ -1254,43 +1306,72 @@ public final class Inspector implements BlockPanel {
         box.setHighlightPos(0);
         Runnable recolor = () -> {
             Theme theme = Theme.get();
-            if (item.data != null) {
-                box.setTextColor(theme.fieldTextCustom);
-            } else if (Trade.item(item.id).isPresent()) {
-                box.setTextColor(theme.fieldText);
-            } else {
+            String typed = box.getValue().trim();
+            boolean valid = blocksOnly ? isBlock(typed) : Trade.item(typed).isPresent();
+            if (!valid) {
                 box.setTextColor(theme.colorWarning);
+            } else if (item.data != null) {
+                box.setTextColor(theme.fieldTextCustom);
+            } else {
+                box.setTextColor(theme.fieldText);
             }
         };
         recolor.run();
         box.setResponder(newValue -> {
-            item.setId(newValue.trim());
-            shown[0] = item.stack(registries);
+            // a Block value only ever holds a block: other ids are shown in red and not kept
+            if (!blocksOnly || isBlock(newValue.trim())) {
+                item.setId(newValue.trim());
+                shown[0] = icon.get();
+                screen.markEdited();
+            }
             recolor.run();
-            screen.markEdited();
         });
         add(box);
-        EditBox amount = new EditorSkin.Field(font, x + WIDTH - PAD - countW, rowY, countW, FIELD_H,
-                Component.translatable("npc_assembler.editor.trade_count_field"));
-        amount.setMaxLength(4);
-        amount.setValue(Integer.toString(item.count));
-        amount.setResponder(text -> parseInt(text, newValue -> item.count = ItemSpec.clampCount(newValue)));
-        add(amount);
-        add(new EditorSkin.ItemSlot(x + PAD, rowY - 1, Component.translatable("npc_assembler.editor.trade_pick"),
+        EditBox amount = null;
+        if (withAmount) {
+            amount = new EditorSkin.Field(font, x + WIDTH - PAD - countW - coinRoom, rowY, countW, FIELD_H,
+                    Component.translatable("npc_assembler.editor.trade_count_field"));
+            amount.setMaxLength(4);
+            amount.setValue(Integer.toString(item.count));
+            amount.setResponder(text -> parseInt(text, newValue -> item.count = ItemSpec.clampCount(newValue)));
+            add(amount);
+        }
+        EditorSkin.ItemSlot slot = add(new EditorSkin.ItemSlot(x + PAD, rowY - 1, Component.translatable("npc_assembler.editor.trade_pick"),
                 () -> shown[0].isEmpty() && !item.id.isBlank() ? new ItemStack(Items.BARRIER) : shown[0],
-                () -> screen.openItemPicker(picked -> {
+                () -> pickItem(blocksOnly, picked -> {
                     screen.pushUndo();
+                    if (blocksOnly) {
+                        Block block = ItemPickerScreen.lastPickedBlock;
+                        if (block != null) {
+                            item.data = null;
+                            item.setId(BlockIcons.id(block));
+                        }
+                        screen.markEdited();
+                        return;
+                    }
                     boolean fromInventory = ItemPickerScreen.lastPickFromInventory;
                     item.data = null;
                     item.setId(ItemData.itemId(picked));
                     if (ItemData.isCustom(picked)) {
                         item.data = ItemData.save(picked.copyWithCount(1), registries).orElse(null);
                     }
-                    if (fromInventory) {
+                    if (fromInventory && withAmount) {
                         item.count = ItemSpec.clampCount(picked.getCount());
                     }
                     screen.markEdited();
                 })));
+        if (external != null) {
+            externalButton(external, box, FIELD_H);
+            if (filled(external)) {
+                lock(slot);
+            }
+            // the amount comes from a Number value block in the hole after the item's, on the same block line
+            for (ExternalSetting<?> other : ((Program) target).externalSettings()) {
+                if (amount != null && other != external && other.line().equals(external.line()) && filled(other)) {
+                    lock(amount);
+                }
+            }
+        }
         cursorY += FIELD_H + 2 + GAP;
     }
 
@@ -1300,12 +1381,17 @@ public final class Inspector implements BlockPanel {
         if (key != null) {
             caption(key);
         }
-        EditorSkin.Choice<T> button = add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.empty(),
+        ExternalSetting<?> external = takeExternal();
+        int[] slot = slot(external, WIDTH - PAD * 2);
+        EditorSkin.Choice<T> button = add(new EditorSkin.Choice<>(slot[0], cursorY, slot[1], FIELD_H + 2, Component.empty(),
                 values, text, name, newValue -> {
             setter.accept(newValue);
             screen.markEdited();
         }));
-        cursorY += FIELD_H + 2 + GAP;
+        if (external != null) {
+            externalButton(external, button, FIELD_H + 2);
+        }
+        endSlot(FIELD_H + 2 + GAP);
         return button;
     }
 
@@ -1370,11 +1456,134 @@ public final class Inspector implements BlockPanel {
 
     @Override
     public void toggle(String key, boolean text, Consumer<Boolean> setter) {
-        add(new EditorSkin.Toggle(x + PAD, cursorY, WIDTH - PAD * 2, Component.translatable(key), text, newValue -> {
+        ExternalSetting<?> external = takeExternal();
+        int[] slot = slot(external, WIDTH - PAD * 2);
+        EditorSkin.Toggle toggle = add(new EditorSkin.Toggle(slot[0], cursorY, slot[1], Component.translatable(key), text, newValue -> {
             setter.accept(newValue);
             screen.markEdited();
         }));
-        cursorY += EditorSkin.Toggle.HEIGHT + 2;
+        if (external != null) {
+            externalButton(external, toggle, EditorSkin.Toggle.HEIGHT);
+        }
+        endSlot(EditorSkin.Toggle.HEIGHT + 2);
+    }
+
+    @Override
+    public void external(String key) {
+        pendingExternal = null;
+        if (target instanceof Program block) {
+            for (ExternalSetting<?> setting : block.externalSettings()) {
+                if (setting.key().equals(key)) {
+                    pendingExternal = setting;
+                }
+            }
+        }
+    }
+
+    @Override
+    public void row(float... widths) {
+        row = widths.length > 1 ? widths.clone() : null;
+        rowIndex = 0;
+        rowHeight = 0;
+        rowCoinLine = null;
+    }
+
+    // {x, width} of the next setting widget: the whole width (minus the coin's room when it has one), or its part of a row.
+    private int[] slot(ExternalSetting<?> external, int width) {
+        if (row == null) {
+            return new int[]{x + PAD, width - (external != null ? ExternalButton.SPACE : 0)};
+        }
+        if (rowIndex == 0) {
+            rowX = x + PAD;
+            rowCoin = external != null;
+        }
+        int gaps = GAP * (row.length - 1);
+        int room = WIDTH - PAD * 2 - (rowCoin ? ExternalButton.SPACE : 0) - gaps;
+        int w;
+        if (rowIndex == row.length - 1) {
+            w = x + PAD + room + gaps - rowX; // the last one takes what is left
+        } else {
+            float total = 0;
+            for (float part : row) {
+                total += part;
+            }
+            w = Math.round(room * row[rowIndex] / total);
+        }
+        int[] result = {rowX, w};
+        rowX += w + GAP;
+        return result;
+    }
+
+    // Moves down after a setting widget: at once, or after the last widget of a row (by the tallest).
+    private void endSlot(int height) {
+        if (row == null) {
+            cursorY += height;
+            return;
+        }
+        rowHeight = Math.max(rowHeight, height);
+        rowIndex++;
+        if (rowIndex >= row.length) {
+            row = null;
+            cursorY += rowHeight;
+        }
+    }
+
+    private void pickItem(boolean blocksOnly, Consumer<ItemStack> onPick) {
+        if (blocksOnly) {
+            screen.openBlockPicker(onPick);
+        } else {
+            screen.openItemPicker(onPick);
+        }
+    }
+
+    // Whether a value block fills the setting's hole (its widgets are then locked).
+    private boolean filled(ExternalSetting<?> setting) {
+        return target instanceof Program block && block.input(setting.key()) != null;
+    }
+
+    private ExternalSetting<?> takeExternal() {
+        ExternalSetting<?> setting = pendingExternal;
+        pendingExternal = null;
+        return setting;
+    }
+
+    // The coin at the right of a setting's widget (rowHeight tall). While a value block fills the setting's
+    // hole, the widget is locked: the value comes from the block in the hole.
+    private void externalButton(ExternalSetting<?> setting, AbstractWidget widget, int rowHeight) {
+        externalButton(setting, widget, rowHeight, x + WIDTH - PAD - ExternalButton.WIDTH);
+    }
+
+    // A coin alone at (coinX, coinY): toggles every setting on the setting's block line.
+    private void externalCoin(ExternalSetting<?> setting, int coinX, int coinY) {
+        Program block = (Program) target;
+        boolean external = block.isExternal(setting.key());
+        List<String> keys = new ArrayList<>();
+        for (ExternalSetting<?> other : block.externalSettings()) {
+            if (other.line().equals(setting.line())) {
+                keys.add(other.key());
+            }
+        }
+        add(new ExternalButton(coinX, coinY, external, button -> screen.setExternal(block, keys, !external)));
+    }
+
+    private void externalButton(ExternalSetting<?> setting, AbstractWidget widget, int rowHeight, int coinX) {
+        Program block = (Program) target;
+        // one coin per block line: settings sharing a line (e.g. a time and its unit) turn external together
+        boolean coin = row == null || !setting.line().equals(rowCoinLine);
+        if (row != null) {
+            rowCoinLine = setting.line();
+        }
+        if (coin) {
+            externalCoin(setting, coinX, cursorY + (rowHeight - ExternalButton.HEIGHT) / 2);
+        }
+        if (block.input(setting.key()) != null) {
+            widget.active = false;
+            if (widget instanceof EditBox box) {
+                box.setEditable(false);
+            }
+            widget.setTooltip(Tooltip.create(
+                    Component.translatable("npc_assembler.editor.external_filled")));
+        }
     }
 
     @Override

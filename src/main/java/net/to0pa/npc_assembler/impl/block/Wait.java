@@ -6,11 +6,14 @@ import net.minecraft.util.StringRepresentable;
 import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.BlockResult;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import org.jetbrains.annotations.ApiStatus;
 
+import java.util.List;
 import java.util.Locale;
 
 @ApiStatus.Internal
@@ -38,6 +41,16 @@ public final class Wait extends Program {
         }
     }
 
+    public static final ValueType<Unit> UNIT_VALUE = new ValueType<>("time_unit");
+    public static final ExternalSetting<Double> AMOUNT_SETTING =
+            new ExternalSetting<>("amount", "npc_assembler.editor.wait_time", ValueType.NUMBER, "time");
+    // on the same line as the time: "Wait time [time] [unit]"
+    public static final ExternalSetting<Unit> UNIT_SETTING =
+            new ExternalSetting<>("unit", "npc_assembler.editor.wait_unit", UNIT_VALUE, "time");
+    public static final ExternalSetting<Boolean> FOCUS_SETTING =
+            new ExternalSetting<>("keep_focus", "npc_assembler.editor.wait_focus", ValueType.BOOLEAN);
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = List.of(AMOUNT_SETTING, UNIT_SETTING, FOCUS_SETTING);
+
     public int amount;
     public Unit unit;
     public boolean keepFocus;
@@ -53,8 +66,40 @@ public final class Wait extends Program {
         return Mth.clamp(amount, 0, MAX_AMOUNT);
     }
 
+    // A time from a Number value block: rounded to a whole amount.
+    public static int clampAmount(double amount) {
+        return Double.isNaN(amount) ? 0 : (int) Math.round(Mth.clamp(amount, 0, MAX_AMOUNT));
+    }
+
     public int ticks() {
         return amount * unit.ticks;
+    }
+
+    @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public Object ownValue(ExternalSetting<?> setting) {
+        if (setting == AMOUNT_SETTING) {
+            return (double) amount;
+        }
+        if (setting == UNIT_SETTING) {
+            return unit;
+        }
+        return setting == FOCUS_SETTING ? keepFocus : null;
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        if (setting == AMOUNT_SETTING && value instanceof Double number) {
+            amount = clampAmount(number);
+        } else if (setting == UNIT_SETTING && value instanceof Unit newUnit) {
+            unit = newUnit;
+        } else if (setting == FOCUS_SETTING && value instanceof Boolean focus) {
+            keepFocus = focus;
+        }
     }
 
     @Override
@@ -82,7 +127,7 @@ public final class Wait extends Program {
 
     @Override
     public Wait copy() {
-        return new Wait(id, amount, unit, keepFocus);
+        return copyExternals(new Wait(id, amount, unit, keepFocus));
     }
 
     public static Wait createDefault() {
@@ -91,7 +136,8 @@ public final class Wait extends Program {
 
     @Override
     public BlockResult run(BlockContext context) {
-        return BlockResult.waitTicks(ticks(), keepFocus);
+        int ticks = clampAmount(valueOf(AMOUNT_SETTING, (double) amount, context)) * valueOf(UNIT_SETTING, unit, context).ticks;
+        return BlockResult.waitTicks(ticks, valueOf(FOCUS_SETTING, keepFocus, context));
     }
 
 }

@@ -12,6 +12,7 @@ import net.to0pa.npc_assembler.impl.registry.NpcAssemblerContent;
 import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
 
+import java.util.List;
 import java.util.Optional;
 
 //? if >=1.21 {
@@ -29,9 +30,9 @@ final class NpcMerchant implements Merchant {
     private Player tradingPlayer;
     private boolean closed;
 
-    NpcMerchant(Trade block, HolderLookup.Provider registries, Runnable onClose) {
+    NpcMerchant(List<Trade.Offer> trades, HolderLookup.Provider registries, Runnable onClose) {
         this.onClose = onClose;
-        for (Trade.Offer trade : block.trades) {
+        for (Trade.Offer trade : trades) {
             offer(trade, registries).ifPresent(offers::add);
         }
     }

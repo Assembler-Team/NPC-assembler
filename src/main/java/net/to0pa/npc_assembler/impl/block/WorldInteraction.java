@@ -10,10 +10,12 @@ import net.minecraft.world.InteractionHand;
 import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.BlockResult;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import org.jetbrains.annotations.ApiStatus;
 
+import java.util.List;
 import java.util.Locale;
 
 // The NPC right or left clicks a block with the item in its hand.
@@ -35,6 +37,9 @@ public final class WorldInteraction extends WorldBlock {
         }
     }
 
+    // the click is a choice no value block gives: only the shared settings can be external
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = worldSettings();
+
     public Click click;
 
     public WorldInteraction(String id, int x, int y, int z, Click click) {
@@ -44,6 +49,11 @@ public final class WorldInteraction extends WorldBlock {
 
     public static WorldInteraction createDefault() {
         return new WorldInteraction(null, 0, 64, 0, Click.RIGHT);
+    }
+
+    @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
     }
 
     @Override

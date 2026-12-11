@@ -100,12 +100,19 @@ public final class BuiltinEditors {
 
             @Override
             public void buildPanel(BlockPanel panel, Wait wait) {
-                panel.intField("npc_assembler.editor.wait_time", wait.amount, value -> wait.amount = Wait.clampAmount(value));
-                panel.choice("npc_assembler.editor.wait_unit", List.of(Wait.Unit.values()), wait.unit,
+                // time and unit side by side under one title, like their holes on the block
+                panel.caption("npc_assembler.editor.wait_time");
+                panel.row(2, 3);
+                panel.external(Wait.AMOUNT_SETTING.key());
+                panel.intField(null, wait.amount, value -> wait.amount = Wait.clampAmount(value));
+                panel.external(Wait.UNIT_SETTING.key());
+                panel.choice(null, List.of(Wait.Unit.values()), wait.unit,
                         value -> Component.translatable(value.translationKey()), value -> wait.unit = value);
+                panel.external(Wait.FOCUS_SETTING.key());
                 panel.toggle("npc_assembler.editor.wait_focus", wait.keepFocus, value -> wait.keepFocus = value);
             }
         });
+        ValueEditors.register();
         BlockEditors.register(BlockKinds.WALK, new BlockEditor<Walk>() {
             @Override
             public String summary(Walk walk, NpcProgram program) {
@@ -159,17 +166,24 @@ public final class BuiltinEditors {
             @Override
             public void buildPanel(BlockPanel panel, ItemRequest block) {
                 panel.category("npc_assembler.editor.category.items");
+                // the item and its amount turn external together (an Item hole and a Number hole)
+                panel.external(ItemRequest.ITEM_SETTING.key());
                 panel.itemField("npc_assembler.editor.request_item", block.item);
+                panel.external(ItemRequest.CONSUME_SETTING.key());
                 panel.toggle("npc_assembler.editor.request_consume", block.consume, value -> {
                     block.consume = value;
                     panel.rebuild();
                 });
-                if (block.consume) {
+                // the question is asked when taking the items, unless a value block decides
+                if (block.consume || block.isExternal(ItemRequest.CONSUME_SETTING.key())) {
+                    panel.external(ItemRequest.CONFIRM_SETTING.key());
                     panel.displayTextField("npc_assembler.editor.request_confirm", block.confirmText, 200, value -> block.confirmText = value);
+                    panel.external(ItemRequest.YES_SETTING.key());
                     panel.displayTextField("npc_assembler.editor.request_yes", block.confirmYes, 60, value -> block.confirmYes = value);
+                    panel.external(ItemRequest.NO_SETTING.key());
                     panel.displayTextField("npc_assembler.editor.request_no", block.confirmNo, 60, value -> block.confirmNo = value);
                 }
-                limitRows(panel, block.limit);
+                limitRows(panel, block.limit, ItemRequest.LIMIT_SETTING.key());
             }
         });
         BlockEditors.register(BlockKinds.REWARD, new BlockEditor<Reward>() {
@@ -181,8 +195,9 @@ public final class BuiltinEditors {
             @Override
             public void buildPanel(BlockPanel panel, Reward block) {
                 panel.category("npc_assembler.editor.category.items");
+                panel.external(Reward.ITEM_SETTING.key());
                 panel.itemField("npc_assembler.editor.reward_item", block.item);
-                limitRows(panel, block.limit);
+                limitRows(panel, block.limit, Reward.LIMIT_SETTING.key());
             }
         });
         BlockEditors.register(BlockKinds.EDIT_EQUIPMENT, new BlockEditor<EditEquipment>() {
@@ -209,9 +224,15 @@ public final class BuiltinEditors {
                     panel.changed();
                     panel.rebuild();
                 });
+                panel.external(EditEquipment.RESTORE_SETTING.key());
                 panel.toggle("npc_assembler.editor.equipment_restore", block.restoreAtEnd, value -> block.restoreAtEnd = value);
                 panel.category("npc_assembler.editor.category.equipment");
-                equipmentRows(panel, block.equipment);
+                // like equipmentRows, each slot with its coin (an Item value block can give it)
+                panel.label(Component.translatable("npc_assembler.editor.equipment_help"));
+                for (EquipmentSlot slot : Equipment.SLOTS) {
+                    panel.external(EditEquipment.slotSetting(slot).key());
+                    panel.itemField("npc_assembler.editor.equipment." + slot.getName(), block.equipment.get(slot));
+                }
             }
 
             @Override
@@ -337,7 +358,6 @@ public final class BuiltinEditors {
                 panel.category("npc_assembler.editor.category.options");
                 panel.choice("npc_assembler.editor.world_click", List.of(WorldInteraction.Click.values()), block.click,
                         value -> Component.translatable(value.translationKey()), value -> block.click = value);
-                panel.label(Component.translatable("npc_assembler.editor.world_click_help"));
                 worldRows(panel, block);
             }
 
@@ -362,16 +382,20 @@ public final class BuiltinEditors {
             public void buildPanel(BlockPanel panel, PlaceBlock block) {
                 ((Inspector) panel).buildWorldPosition(block);
                 panel.category("npc_assembler.editor.category.options");
+                panel.external(PlaceBlock.HELD_SETTING.key());
                 panel.toggle("npc_assembler.editor.place_use_held", block.useHeldItem, value -> {
                     block.useHeldItem = value;
                     panel.rebuild();
                 });
-                if (!block.useHeldItem) {
+                if (!block.useHeldItem || block.isExternal(PlaceBlock.HELD_SETTING.key())) {
+                    // a Block value block can fill it (also blocks without an item, like water)
+                    panel.external(PlaceBlock.BLOCK_SETTING.key());
                     panel.itemField("npc_assembler.editor.place_block_item", block.block);
                     if (!block.isValid()) {
                         panel.warning(Component.translatable("npc_assembler.editor.place_not_block"));
                     }
                 }
+                panel.external(PlaceBlock.REPLACE_SETTING.key());
                 panel.toggle("npc_assembler.editor.place_replace", block.replace, value -> block.replace = value);
                 worldRows(panel, block);
             }
@@ -393,6 +417,7 @@ public final class BuiltinEditors {
                 panel.category("npc_assembler.editor.category.options");
                 panel.choice("npc_assembler.editor.destroy_speed", List.of(DestroyBlock.Speed.values()), block.speed,
                         value -> Component.translatable(value.translationKey()), value -> block.speed = value);
+                panel.external(DestroyBlock.DROPS_SETTING.key());
                 panel.toggle("npc_assembler.editor.destroy_drops", block.drops, value -> block.drops = value);
                 worldRows(panel, block);
             }
@@ -429,14 +454,21 @@ public final class BuiltinEditors {
 
     // The options every World block shares: look and swing, and reverting the changes after the chat.
     static void worldRows(BlockPanel panel, WorldBlock block) {
+        panel.external(WorldBlock.LOOK_SETTING.key());
         panel.toggle("npc_assembler.editor.world_look_swing", block.lookAndSwing, value -> block.lookAndSwing = value);
+        panel.external(WorldBlock.RESTORE_SETTING.key());
         panel.toggle("npc_assembler.editor.world_restore", block.restore, value -> {
             block.restore = value;
             panel.rebuild();
         });
-        if (block.restore) {
-            panel.intField("npc_assembler.editor.world_restore_delay", block.restoreDelay, value -> block.restoreDelay = Wait.clampAmount(value));
-            panel.choice("npc_assembler.editor.wait_unit", List.of(Wait.Unit.values()), block.restoreUnit,
+        if (block.restore || block.isExternal(WorldBlock.RESTORE_SETTING.key())) {
+            // delay and unit side by side with one coin, like their holes on the block (and like Wait)
+            panel.caption("npc_assembler.editor.world_restore_delay");
+            panel.row(2, 3);
+            panel.external(WorldBlock.DELAY_SETTING.key());
+            panel.intField(null, block.restoreDelay, value -> block.restoreDelay = Wait.clampAmount(value));
+            panel.external(WorldBlock.UNIT_SETTING.key());
+            panel.choice(null, List.of(Wait.Unit.values()), block.restoreUnit,
                     value -> Component.translatable(value.translationKey()), value -> block.restoreUnit = value);
         }
     }
@@ -452,8 +484,9 @@ public final class BuiltinEditors {
         }
     }
 
-    static void limitRows(BlockPanel panel, UseLimit limit) {
+    static void limitRows(BlockPanel panel, UseLimit limit, String limitKey) {
         panel.category("npc_assembler.editor.category.limit");
+        panel.external(limitKey);
         panel.intField("npc_assembler.editor.limit_max", limit.max, value -> limit.max = UseLimit.clamp(value));
         panel.choice("npc_assembler.editor.limit_scope", List.of(UseLimit.Scope.values()), limit.scope,
                 value -> Component.translatable(value.translationKey()), value -> limit.scope = value);

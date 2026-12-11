@@ -11,11 +11,14 @@ import net.minecraft.world.entity.Entity;
 import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.BlockResult;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import org.jetbrains.annotations.ApiStatus;
 
+import java.util.List;
 import java.util.Locale;
 
 @ApiStatus.Internal
@@ -38,6 +41,15 @@ public final class Sound extends Program {
             return "npc_assembler.editor.sound_target." + getSerializedName();
         }
     }
+
+    // Heard by is a choice no value block gives
+    public static final ExternalSetting<String> SOUND_SETTING =
+            new ExternalSetting<>("sound", "npc_assembler.editor.line.sound", ValueType.TEXT);
+    public static final ExternalSetting<Double> VOLUME_SETTING =
+            new ExternalSetting<>("volume", "npc_assembler.editor.line.sound_volume", ValueType.NUMBER);
+    public static final ExternalSetting<Double> PITCH_SETTING =
+            new ExternalSetting<>("pitch", "npc_assembler.editor.line.sound_pitch", ValueType.NUMBER);
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = List.of(SOUND_SETTING, VOLUME_SETTING, PITCH_SETTING);
 
     public String sound;
     public float volume;
@@ -62,6 +74,34 @@ public final class Sound extends Program {
 
     public static float clampPitch(float pitch) {
         return Float.isNaN(pitch) ? 1.0F : Mth.clamp(pitch, MIN_PITCH, MAX_PITCH);
+    }
+
+    @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public Object ownValue(ExternalSetting<?> setting) {
+        if (setting == SOUND_SETTING) {
+            return sound;
+        } else if (setting == VOLUME_SETTING) {
+            return (double) volume;
+        } else if (setting == PITCH_SETTING) {
+            return (double) pitch;
+        }
+        return null;
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        if (setting == SOUND_SETTING && value instanceof String text) {
+            sound = text.trim();
+        } else if (setting == VOLUME_SETTING && value instanceof Double number) {
+            volume = clampVolume(number.floatValue());
+        } else if (setting == PITCH_SETTING && value instanceof Double number) {
+            pitch = clampPitch(number.floatValue());
+        }
     }
 
     @Override
@@ -92,11 +132,14 @@ public final class Sound extends Program {
 
     @Override
     public Sound copy() {
-        return new Sound(id, sound, volume, pitch, target);
+        return copyExternals(new Sound(id, sound, volume, pitch, target));
     }
 
     @Override
     public BlockResult run(BlockContext context) {
+        String sound = valueOf(SOUND_SETTING, this.sound, context);
+        float volume = clampVolume(valueOf(VOLUME_SETTING, (double) this.volume, context).floatValue());
+        float pitch = clampPitch(valueOf(PITCH_SETTING, (double) this.pitch, context).floatValue());
         ResourceLocation key = sound == null ? null : ResourceLocation.tryParse(sound.trim().toLowerCase(Locale.ROOT));
         if (key == null) {
             return BlockResult.next();

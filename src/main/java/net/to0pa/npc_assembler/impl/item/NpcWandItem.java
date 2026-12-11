@@ -114,9 +114,39 @@ public class NpcWandItem extends Item {
                 .ifPresent(data -> setPicked(stack, Optional.of(data)));
     }
 
+    // Copy program mode: the first NPC right-clicked gives its program, every entity after that gets it pasted.
+    public static void copyProgram(ServerPlayer player, ItemStack stack, Entity target) {
+        if (!player.canUseGameMasterBlocks()) {
+            player.displayClientMessage(Component.translatable("npc_assembler.message.no_permission"), true);
+            return;
+        }
+        if (player.isShiftKeyDown()) {
+            clear(player, stack);
+            return;
+        }
+        Optional<CompoundTag> picked = picked(stack);
+        if (picked.isPresent()) {
+            CopyProgramTool.paste(player, target, picked.get());
+        } else {
+            CopyProgramTool.pick(player, target).ifPresent(data -> setPicked(stack, Optional.of(data)));
+        }
+    }
+
     @Override
     public InteractionResult useOn(UseOnContext context) {
         WandMode mode = mode(context.getItemInHand());
+        if (mode == WandMode.COPY_PROGRAM) {
+            // blocks do nothing here. Consume the click so it does not fall through to use() and clear the program
+            if (!context.getLevel().isClientSide && context.getPlayer() instanceof ServerPlayer player) {
+                if (player.isShiftKeyDown()) {
+                    clear(player, context.getItemInHand());
+                } else {
+                    String key = picked(context.getItemInHand()).isPresent() ? "item.npc_assembler.npc_wand.mode.copy_program.entity_only" : "npc_assembler.message.pick_npc_first";
+                    player.displayClientMessage(Component.translatable(key, KeyText.icon("mouse_right")), true);
+                }
+            }
+            return context.getLevel().isClientSide ? InteractionResult.SUCCESS : InteractionResult.CONSUME;
+        }
         Optional<NpcTool> tool = mode.tool();
         if (tool.isEmpty() && mode != WandMode.SUMMON) {
             return InteractionResult.PASS;

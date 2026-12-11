@@ -105,10 +105,11 @@ public final class ItemSpec {
         return true;
     }
 
-    public void giveTo(Player player) {
+    // Returns false when nothing could be given (unknown or empty item).
+    public boolean giveTo(Player player) {
         ItemStack one = stack(player.level().registryAccess());
         if (one.isEmpty()) {
-            return;
+            return false;
         }
         int left = count;
         while (left > 0) {
@@ -120,6 +121,7 @@ public final class ItemSpec {
             }
         }
         player.getInventory().setChanged();
+        return true;
     }
 
     public String name(HolderLookup.Provider registries) {

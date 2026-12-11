@@ -13,6 +13,8 @@ public final class BlockCategories {
     public static final BlockCategory ADVANCED = Registry.register(NpcAssemblerRegistries.BLOCK_CATEGORIES, NpcAssembler.id("advanced"), new BlockCategory(10));
     public static final BlockCategory WORLD = Registry.register(NpcAssemblerRegistries.BLOCK_CATEGORIES, NpcAssembler.id("world"), new BlockCategory(10));
     public static final BlockCategory DATA = Registry.register(NpcAssemblerRegistries.BLOCK_CATEGORIES, NpcAssembler.id("data"), new BlockCategory(10));
+    // value blocks, which go in the holes of external settings
+    public static final BlockCategory VALUES = Registry.register(NpcAssemblerRegistries.BLOCK_CATEGORIES, NpcAssembler.id("values"), new BlockCategory(10));
 
     private BlockCategories() {}
 }

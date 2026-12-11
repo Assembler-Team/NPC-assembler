@@ -110,6 +110,9 @@ public final class ClientDialog {
     }
 
     public static void close() {
+        // a popup still waiting for a page must not carry over to the next conversation
+        // (e.g. a Reward at the end of a dialog showing again when the limit is reached next time)
+        ItemPopup.clear();
         current = null;
         if (returnTo != null) {
             Screen screen = returnTo;

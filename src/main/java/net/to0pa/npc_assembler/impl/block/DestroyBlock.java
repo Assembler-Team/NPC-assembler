@@ -14,10 +14,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.BlockResult;
+import net.to0pa.npc_assembler.api.ExternalSetting;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import org.jetbrains.annotations.ApiStatus;
 
+import java.util.List;
 import java.util.Locale;
 
 // The NPC breaks a block, at once or in the time a survival player holding the NPC's item would take.
@@ -42,6 +45,11 @@ public final class DestroyBlock extends WorldBlock {
         }
     }
 
+    // the speed is a choice no value block gives
+    public static final ExternalSetting<Boolean> DROPS_SETTING =
+            new ExternalSetting<>("drops", "npc_assembler.editor.line.destroy_drops", ValueType.BOOLEAN);
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = worldSettings(DROPS_SETTING);
+
     public Speed speed;
     public boolean drops = true;
 
@@ -52,6 +60,25 @@ public final class DestroyBlock extends WorldBlock {
 
     public static DestroyBlock createDefault() {
         return new DestroyBlock(null, 0, 64, 0, Speed.SURVIVAL);
+    }
+
+    @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public Object ownValue(ExternalSetting<?> setting) {
+        return setting == DROPS_SETTING ? drops : super.ownValue(setting);
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        if (setting == DROPS_SETTING && value instanceof Boolean on) {
+            drops = on;
+        } else {
+            super.setOwnValue(setting, value);
+        }
     }
 
     @Override
@@ -101,7 +128,7 @@ public final class DestroyBlock extends WorldBlock {
             }
 
             level.destroyBlockProgress(breakerId, pos, elapsed[0] * 10 / ticks);
-            if (lookAndSwing && elapsed[0] % SWING_INTERVAL == 0) {
+            if (looksAndSwings(context) && elapsed[0] % SWING_INTERVAL == 0) {
                 swing(context.npc());
             }
 
@@ -116,7 +143,7 @@ public final class DestroyBlock extends WorldBlock {
         }
 
         ServerPlayer actor = actor(context, pos);
-        boolean dropping = drops && !restores(context);
+        boolean dropping = valueOf(DROPS_SETTING, drops, context) && !restores(context);
         CompoundTag keptData = null;
         if (!dropping) {
             // creative drops nothing; the empty hand because swords can't break blocks in creative

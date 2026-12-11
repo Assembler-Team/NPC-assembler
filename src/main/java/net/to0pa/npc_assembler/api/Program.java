@@ -14,7 +14,10 @@ import net.to0pa.npc_assembler.impl.util.OpsValueOutput;
 import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -58,6 +61,11 @@ public abstract class Program {
      * Set by {@link NpcProgram} before saving. Not serialized itself.
      */
     transient boolean label;
+    /**
+     * The settings turned external (by {@link ExternalSetting#key()}), each with the value block in its hole
+     * (null while the hole is empty). Saved under {@code "external"} for every block type.
+     */
+    private final Map<String, @Nullable ValueBlock<?>> external = new HashMap<>();
 
     protected Program(String id) {
         this.id = id == null || id.isEmpty() ? newId() : id;
@@ -137,6 +145,168 @@ public abstract class Program {
     }
 
     /**
+     * The settings of this block that can be turned external, in the order of their lines on the block.
+     * None by default.
+     */
+    public List<ExternalSetting<?>> externalSettings() {
+        return List.of();
+    }
+
+    /**
+     * The value a setting has in the block's own settings (what the menu shows), or null when unknown. Used to
+     * fill the hole with a value block when the setting is turned external.
+     */
+    public @Nullable Object ownValue(ExternalSetting<?> setting) {
+        return null;
+    }
+
+    /**
+     * Sets a setting's own value, from the value block in its hole when it is turned back (value is of the setting's type).
+     */
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {}
+
+    public final boolean isExternal(String key) {
+        return external.containsKey(key);
+    }
+
+    /**
+     * Turns a setting external (an empty hole) or back. Returns the value block that was in the hole, if any.
+     */
+    public final @Nullable ValueBlock<?> setExternal(String key, boolean value) {
+        if (value) {
+            if (!external.containsKey(key)) {
+                external.put(key, null);
+            }
+            return null;
+        }
+        return external.remove(key);
+    }
+
+    /**
+     * Moves a setting's external state (and the value block in its hole) to another key, e.g. when the
+     * page it belongs to moves. The external state of {@code to} is replaced; {@code from} is left not external.
+     */
+    public final void moveExternal(String from, String to) {
+        if (external.containsKey(from)) {
+            external.put(to, external.remove(from));
+        } else {
+            external.remove(to);
+        }
+    }
+
+    /**
+     * The value block in the hole of an external setting, null when the hole is empty or the setting is not external.
+     */
+    public final @Nullable ValueBlock<?> input(String key) {
+        return external.get(key);
+    }
+
+    /**
+     * Puts a value block in the hole of a setting (null empties it). The setting becomes external.
+     */
+    public final void setInput(String key, @Nullable ValueBlock<?> value) {
+        external.put(key, value);
+    }
+
+    /**
+     * The output (see {@link #branch}) whose bar shows a setting's hole, or -1 (the default) to show it on a
+     * line under the block's title. E.g. an answer's text is shown on that answer's bar.
+     */
+    public int externalBranch(ExternalSetting<?> setting) {
+        return -1;
+    }
+
+    /**
+     * The external settings shown under the block's title, in the order of {@link #externalSettings()}, grouped
+     * by {@link ExternalSetting#line()}: one line each on the block.
+     */
+    public final List<List<ExternalSetting<?>>> externalLines() {
+        return externalLines(-1);
+    }
+
+    /**
+     * The external settings shown on the bar of output {@code branch} (-1: under the title), grouped by line.
+     */
+    public final List<List<ExternalSetting<?>>> externalLines(int branch) {
+        if (external.isEmpty()) {
+            return List.of();
+        }
+        Map<String, List<ExternalSetting<?>>> lines = new LinkedHashMap<>();
+        for (ExternalSetting<?> setting : externalSettings()) {
+            if (external.containsKey(setting.key()) && externalBranch(setting) == branch) {
+                lines.computeIfAbsent(setting.line(), line -> new ArrayList<>()).add(setting);
+            }
+        }
+        return List.copyOf(lines.values());
+    }
+
+    /**
+     * True when any setting is external (wherever its hole is shown).
+     */
+    public final boolean hasExternal() {
+        return !external.isEmpty();
+    }
+
+    /**
+     * The value of a setting while the block runs: the value block's in its hole when the setting is
+     * external and the hole holds a block of the right type, else {@code own} (the value set in the menu).
+     */
+    @SuppressWarnings("unchecked")
+    public final <T> T valueOf(ExternalSetting<T> setting, T own, @Nullable BlockContext context) {
+        ValueBlock<?> value = external.get(setting.key());
+        if (value != null && value.valueType() == setting.type()) {
+            T result = ((ValueBlock<T>) value).value(context);
+            if (result != null) {
+                return result;
+            }
+        }
+        return own;
+    }
+
+    /**
+     * Gives {@code copy} this block's external settings, with copies of the value blocks in their holes.
+     * Call it from {@link #copy()}; {@link #copyList} and {@link #duplicate()} also do it for every block.
+     */
+    protected final <P extends Program> P copyExternals(P copy) {
+        copyExternals(this, copy);
+        return copy;
+    }
+
+    private static void copyExternals(Program from, Program to) {
+        to.external.clear();
+        for (Map.Entry<String, @Nullable ValueBlock<?>> entry : from.external.entrySet()) {
+            ValueBlock<?> value = entry.getValue();
+            to.external.put(entry.getKey(), value == null ? null : value.copy());
+        }
+    }
+
+    private void writeExternal(ValueOutput output) {
+        if (external.isEmpty()) {
+            return;
+        }
+        ValueOutput all = output.child("external");
+        for (Map.Entry<String, @Nullable ValueBlock<?>> entry : external.entrySet()) {
+            ValueOutput setting = all.child(entry.getKey());
+            if (entry.getValue() != null) {
+                setting.store("value", CODEC, entry.getValue());
+            }
+        }
+    }
+
+    private void readExternal(ValueInput input) {
+        Optional<ValueInput> all = input.child("external");
+        if (all.isEmpty()) {
+            return;
+        }
+        for (ExternalSetting<?> setting : externalSettings()) {
+            all.get().child(setting.key()).ifPresent(saved -> {
+                Program value = saved.read("value", CODEC).orElse(null);
+                external.put(setting.key(), value instanceof ValueBlock<?> block && block.valueType() == setting.type() ? block : null);
+            });
+        }
+    }
+
+    /**
      * Saves the block's settings ({@code type} and {@code id} are written for you).
      */
     protected abstract void write(ValueOutput output);
@@ -156,6 +326,7 @@ public abstract class Program {
      */
     public Program duplicate() {
         Program copy = copy();
+        copyExternals(this, copy);
         copy.renewIds();
         return copy;
     }
@@ -175,6 +346,7 @@ public abstract class Program {
             output.putString("id", id);
         }
         write(output);
+        writeExternal(output);
     }
 
     public final CompoundTag save() {
@@ -210,6 +382,8 @@ public abstract class Program {
             Program block = kind.read(id, input);
             if (block == null) {
                 block = new Unknown(id, type, rawTag != null ? rawTag : new CompoundTag());
+            } else {
+                block.readExternal(input);
             }
             return Optional.of(block);
         } catch (RuntimeException e) {
@@ -244,7 +418,9 @@ public abstract class Program {
     public static List<Program> copyList(List<Program> blocks) {
         List<Program> copy = new ArrayList<>();
         for (Program block : blocks) {
-            copy.add(block.copy());
+            Program blockCopy = block.copy();
+            copyExternals(block, blockCopy);
+            copy.add(blockCopy);
         }
         return copy;
     }

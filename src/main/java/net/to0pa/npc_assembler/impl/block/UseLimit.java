@@ -68,6 +68,11 @@ public final class UseLimit {
         return read(input, 0);
     }
 
+    // This limit with another maximum (e.g. from a Number value block), rounded and clamped.
+    public UseLimit withMax(double max) {
+        return new UseLimit(Double.isNaN(max) ? 0 : (int) Math.round(Mth.clamp(max, 0, MAX)), scope);
+    }
+
     public UseLimit copy() {
         return new UseLimit(max, scope);
     }

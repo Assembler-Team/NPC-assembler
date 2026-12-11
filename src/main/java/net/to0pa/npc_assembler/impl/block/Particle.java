@@ -7,13 +7,16 @@ import net.minecraft.world.entity.Entity;
 import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.BlockResult;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import net.to0pa.npc_assembler.impl.network.PacketDistributor;
 import net.to0pa.npc_assembler.impl.network.clientbound.ClientboundSpawnParticles;
 import org.jetbrains.annotations.ApiStatus;
 
+import java.util.List;
 import java.util.Locale;
 
 @ApiStatus.Internal
@@ -21,6 +24,26 @@ public final class Particle extends Program {
     public static final int MAX_AMOUNT = 500;
     public static final double MAX_RADIUS = 16;
     public static final double MAX_OFFSET = 32;
+
+    // the offset's x, y and z share the "Offset" line
+    public static final ExternalSetting<String> PARTICLE_SETTING =
+            new ExternalSetting<>("particle", "npc_assembler.editor.line.particle", ValueType.TEXT);
+    public static final ExternalSetting<Double> X_SETTING =
+            new ExternalSetting<>("x", "npc_assembler.editor.line.particle_offset", ValueType.NUMBER, "offset");
+    public static final ExternalSetting<Double> Y_SETTING =
+            new ExternalSetting<>("y", "npc_assembler.editor.line.particle_offset", ValueType.NUMBER, "offset");
+    public static final ExternalSetting<Double> Z_SETTING =
+            new ExternalSetting<>("z", "npc_assembler.editor.line.particle_offset", ValueType.NUMBER, "offset");
+    public static final ExternalSetting<Double> AMOUNT_SETTING =
+            new ExternalSetting<>("amount", "npc_assembler.editor.line.particle_amount", ValueType.NUMBER);
+    public static final ExternalSetting<Double> RADIUS_SETTING =
+            new ExternalSetting<>("radius", "npc_assembler.editor.line.particle_radius", ValueType.NUMBER);
+    public static final ExternalSetting<Double> SPEED_SETTING =
+            new ExternalSetting<>("speed", "npc_assembler.editor.line.particle_speed", ValueType.NUMBER);
+    public static final ExternalSetting<Double> GRAVITY_SETTING =
+            new ExternalSetting<>("gravity", "npc_assembler.editor.line.particle_gravity", ValueType.NUMBER);
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = List.of(PARTICLE_SETTING, X_SETTING, Y_SETTING,
+            Z_SETTING, AMOUNT_SETTING, RADIUS_SETTING, SPEED_SETTING, GRAVITY_SETTING);
 
     public String particle;
     public double x;
@@ -64,6 +87,65 @@ public final class Particle extends Program {
 
     public boolean hasGravity() {
         return !Double.isNaN(gravity);
+    }
+
+    public static double clampGravity(double gravity) {
+        return Double.isNaN(gravity) ? Double.NaN : Mth.clamp(gravity, -5, 5);
+    }
+
+    @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public Object ownValue(ExternalSetting<?> setting) {
+        if (setting == PARTICLE_SETTING) {
+            return particle;
+        } else if (setting == X_SETTING) {
+            return x;
+        } else if (setting == Y_SETTING) {
+            return y;
+        } else if (setting == Z_SETTING) {
+            return z;
+        } else if (setting == AMOUNT_SETTING) {
+            return (double) amount;
+        } else if (setting == RADIUS_SETTING) {
+            return radius;
+        } else if (setting == SPEED_SETTING) {
+            return speed;
+        } else if (setting == GRAVITY_SETTING) {
+            return hasGravity() ? gravity : 0.0; // the particle's own gravity has no number: start at 0
+        }
+        return null;
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        if (setting == PARTICLE_SETTING && value instanceof String text) {
+            particle = text.trim();
+        } else if (value instanceof Double number) {
+            if (setting == X_SETTING) {
+                x = clampOffset(number);
+            } else if (setting == Y_SETTING) {
+                y = clampOffset(number);
+            } else if (setting == Z_SETTING) {
+                z = clampOffset(number);
+            } else if (setting == AMOUNT_SETTING) {
+                amount = clampAmount(number);
+            } else if (setting == RADIUS_SETTING) {
+                radius = clampRadius(number);
+            } else if (setting == SPEED_SETTING) {
+                speed = clampSpeed(number);
+            } else if (setting == GRAVITY_SETTING) {
+                gravity = clampGravity(number);
+            }
+        }
+    }
+
+    // An amount from a Number value block: rounded.
+    public static int clampAmount(double amount) {
+        return Double.isNaN(amount) ? 1 : (int) Math.round(Mth.clamp(amount, 1, MAX_AMOUNT));
     }
 
     @Override
@@ -110,20 +192,27 @@ public final class Particle extends Program {
     public Particle copy() {
         Particle copy = new Particle(id, particle, x, y, z, amount, radius, speed);
         copy.gravity = gravity;
-        return copy;
+        return copyExternals(copy);
     }
 
     @Override
     public BlockResult run(BlockContext context) {
+        String particle = valueOf(PARTICLE_SETTING, this.particle, context);
+        int amount = clampAmount(valueOf(AMOUNT_SETTING, (double) this.amount, context));
+        double radius = clampRadius(valueOf(RADIUS_SETTING, this.radius, context));
+        double speed = clampSpeed(valueOf(SPEED_SETTING, this.speed, context));
+        // a Number value block in the gravity hole sets it; else the menu's (none = the particle's own)
+        double gravity = clampGravity(valueOf(GRAVITY_SETTING, this.gravity, context));
+        boolean hasGravity = !Double.isNaN(gravity);
         Entity source = context.source();
-        double px = source.getX() + x;
-        double py = source.getY() + y;
-        double pz = source.getZ() + z;
+        double px = source.getX() + clampOffset(valueOf(X_SETTING, x, context));
+        double py = source.getY() + clampOffset(valueOf(Y_SETTING, y, context));
+        double pz = source.getZ() + clampOffset(valueOf(Z_SETTING, z, context));
         ResourceLocation particleId = particle == null ? null : ResourceLocation.tryParse(particle.trim().toLowerCase(Locale.ROOT));
         if (particleId != null) {
             ClientboundSpawnParticles packet = new ClientboundSpawnParticles(
                     particleId, px, py, pz, amount, (float) radius, (float) speed,
-                    hasGravity() ? (float) gravity : 0.0F, hasGravity());
+                    hasGravity ? (float) gravity : 0.0F, hasGravity);
             for (ServerPlayer target : context.level().players()) {
                 if (target.distanceToSqr(px, py, pz) < 64 * 64) {
                     PacketDistributor.sendToPlayer(target, packet);

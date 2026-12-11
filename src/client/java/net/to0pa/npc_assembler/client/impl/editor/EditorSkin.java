@@ -60,6 +60,12 @@ public final class EditorSkin {
      */
     public static final ResourceLocation TRASH = tex("trash");
     /**
+     * The icon of the palette's "Pinned" category (5x9).
+     */
+    public static final ResourceLocation PIN = tex("pin");
+    public static final int PIN_W = 5;
+    public static final int PIN_H = 9;
+    /**
      * The font of the palette and settings panel titles: assets/npc_assembler/font/title.json (Minecraft Ten
      * from font/minecraft_ten.ttf, falling back to the normal font while that file is missing).
      */

@@ -1,19 +1,54 @@
 package net.to0pa.npc_assembler.impl.block;
 
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.BlockResult;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import org.jetbrains.annotations.ApiStatus;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
 
 // Changes what the NPC wears. With #restoreAtEnd the old equipment comes back when the chat ends.
 @ApiStatus.Internal
 public final class EditEquipment extends Program {
     private static final String ORIGINAL_KEY = "npc_assembler:equipment_before_chat";
+
+    // each slot can take an Item value block, on its own line
+    // ...then a Number hole for its amount, on the same line
+    private static final List<ExternalSetting<ItemSpec>> SLOT_SETTINGS = new ArrayList<>();
+    private static final List<ExternalSetting<Double>> COUNT_SETTINGS = new ArrayList<>();
+    public static final ExternalSetting<Boolean> RESTORE_SETTING =
+            new ExternalSetting<>("restore_at_end", "npc_assembler.editor.line.equipment_restore", ValueType.BOOLEAN);
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = new ArrayList<>();
+
+    static {
+        for (EquipmentSlot slot : Equipment.SLOTS) {
+            String key = "slot_" + slot.getName();
+            String label = "npc_assembler.editor.equipment." + slot.getName();
+            SLOT_SETTINGS.add(new ExternalSetting<>(key, label, ItemValue.TYPE));
+            COUNT_SETTINGS.add(new ExternalSetting<>(key + "_count", label, ValueType.NUMBER, key));
+            EXTERNAL_SETTINGS.add(SLOT_SETTINGS.get(SLOT_SETTINGS.size() - 1));
+            EXTERNAL_SETTINGS.add(COUNT_SETTINGS.get(COUNT_SETTINGS.size() - 1));
+        }
+        EXTERNAL_SETTINGS.add(RESTORE_SETTING);
+    }
+
+    public static ExternalSetting<ItemSpec> slotSetting(EquipmentSlot slot) {
+        return SLOT_SETTINGS.get(Equipment.SLOTS.indexOf(slot));
+    }
+
+    public static ExternalSetting<Double> countSetting(EquipmentSlot slot) {
+        return COUNT_SETTINGS.get(Equipment.SLOTS.indexOf(slot));
+    }
 
     public final Equipment equipment;
     public boolean restoreAtEnd;
@@ -29,6 +64,57 @@ public final class EditEquipment extends Program {
     }
 
     @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public @Nullable Object ownValue(ExternalSetting<?> setting) {
+        if (setting == RESTORE_SETTING) {
+            return restoreAtEnd;
+        }
+        int index = SLOT_SETTINGS.indexOf(setting);
+        if (index >= 0) {
+            ItemSpec item = equipment.get(Equipment.SLOTS.get(index));
+            return new ItemSpec(item.id, 1, item.data == null ? null : item.data.copy()); // the amount is its own setting
+        }
+        int count = COUNT_SETTINGS.indexOf(setting);
+        return count < 0 ? null : (double) equipment.get(Equipment.SLOTS.get(count)).count;
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        if (setting == RESTORE_SETTING && value instanceof Boolean on) {
+            restoreAtEnd = on;
+        }
+        int index = SLOT_SETTINGS.indexOf(setting);
+        if (index >= 0 && value instanceof ItemSpec item) {
+            ItemSpec own = equipment.get(Equipment.SLOTS.get(index));
+            equipment.set(Equipment.SLOTS.get(index), new ItemSpec(item.id, own.count, item.data == null ? null : item.data.copy()));
+        }
+        int count = COUNT_SETTINGS.indexOf(setting);
+        if (count >= 0 && value instanceof Double amount) {
+            ItemSpec own = equipment.get(Equipment.SLOTS.get(count));
+            own.count = ItemSpec.clampCount((int) Math.round(amount));
+        }
+    }
+
+    // The equipment worn when the block runs: the slots set by Item value blocks replaced.
+    public Equipment equipment(BlockContext context) {
+        if (!hasExternal()) {
+            return equipment;
+        }
+        Equipment worn = equipment.copy();
+        for (EquipmentSlot slot : Equipment.SLOTS) {
+            ItemSpec own = equipment.get(slot);
+            ItemSpec item = valueOf(slotSetting(slot), own, context);
+            int count = ItemSpec.clampCount((int) Math.round(valueOf(countSetting(slot), (double) own.count, context)));
+            worn.set(slot, new ItemSpec(item.id, count, item.data == null ? null : item.data.copy()));
+        }
+        return worn;
+    }
+
+    @Override
     public BlockKind kind() {
         return BlockKinds.EDIT_EQUIPMENT;
     }
@@ -37,10 +123,10 @@ public final class EditEquipment extends Program {
     public BlockResult run(BlockContext context) {
         Entity npc = context.npc();
         if (npc instanceof LivingEntity living) {
-            if (restoreAtEnd || context.isTest()) {
+            if (valueOf(RESTORE_SETTING, restoreAtEnd, context) || context.isTest()) {
                 context.data(ORIGINAL_KEY, () -> restoreWhenChatEnds(context, living));
             }
-            equipment.applyTo(living);
+            equipment(context).applyTo(living);
         }
         return BlockResult.next();
     }
@@ -66,6 +152,6 @@ public final class EditEquipment extends Program {
 
     @Override
     public EditEquipment copy() {
-        return new EditEquipment(id, equipment.copy(), restoreAtEnd);
+        return copyExternals(new EditEquipment(id, equipment.copy(), restoreAtEnd));
     }
 }

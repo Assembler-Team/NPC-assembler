@@ -101,5 +101,6 @@ public final class BlockEditors {
      */
     public static void clearShapeCache() {
         SHAPES.clear();
+        BlockPainter.clearHoleCache();
     }
 }

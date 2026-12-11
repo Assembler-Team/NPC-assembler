@@ -10,8 +10,11 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.impl.backport.valueio.*;
 import org.jetbrains.annotations.ApiStatus;
 import org.jspecify.annotations.Nullable;
@@ -179,6 +182,47 @@ public final class Trade extends Program {
         }
     }
 
+    // Each trade's items can be external, one line per item (its Item hole, then a Number hole for its amount:
+    // "Trade N cost", "Trade N cost 2", "Trade N result"), and its uses ("Trade N uses").
+    private static final List<List<ExternalSetting<ItemSpec>>> ITEM_SETTINGS = new ArrayList<>();
+    private static final List<List<ExternalSetting<Double>>> COUNT_SETTINGS = new ArrayList<>();
+    private static final List<ExternalSetting<Double>> USES_SETTINGS = new ArrayList<>();
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = new ArrayList<>();
+    private static final String[] SLOT_LINES = {"trade_cost", "trade_cost_b", "trade_result"};
+
+    static {
+        for (int i = 0; i < MAX_TRADES; i++) {
+            String number = Integer.toString(i + 1);
+            List<ExternalSetting<ItemSpec>> items = new ArrayList<>();
+            List<ExternalSetting<Double>> counts = new ArrayList<>();
+            for (Slot slot : Slot.values()) {
+                String key = "trade_" + i + "_" + slot.name().toLowerCase(Locale.ROOT);
+                String label = "npc_assembler.editor.line." + SLOT_LINES[slot.ordinal()];
+                items.add(new ExternalSetting<>(key, label, ItemValue.TYPE, key, number));
+                counts.add(new ExternalSetting<>(key + "_count", label, ValueType.NUMBER, key, number));
+                EXTERNAL_SETTINGS.add(items.get(slot.ordinal()));
+                EXTERNAL_SETTINGS.add(counts.get(slot.ordinal()));
+            }
+            ITEM_SETTINGS.add(items);
+            COUNT_SETTINGS.add(counts);
+            USES_SETTINGS.add(new ExternalSetting<>("trade_" + i + "_uses", "npc_assembler.editor.line.trade_uses",
+                    ValueType.NUMBER, "trade_" + i + "_uses", number));
+            EXTERNAL_SETTINGS.add(USES_SETTINGS.get(i));
+        }
+    }
+
+    public static ExternalSetting<ItemSpec> itemSetting(int trade, Slot slot) {
+        return ITEM_SETTINGS.get(trade).get(slot.ordinal());
+    }
+
+    public static ExternalSetting<Double> countSetting(int trade, Slot slot) {
+        return COUNT_SETTINGS.get(trade).get(slot.ordinal());
+    }
+
+    public static ExternalSetting<Double> usesSetting(int trade) {
+        return USES_SETTINGS.get(trade);
+    }
+
     public List<Offer> trades;
 
     public Trade(String id, List<Offer> trades) {
@@ -216,6 +260,102 @@ public final class Trade extends Program {
     }
 
     @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public @Nullable Object ownValue(ExternalSetting<?> setting) {
+        for (int i = 0; i < trades.size() && i < MAX_TRADES; i++) {
+            Offer trade = trades.get(i);
+            if (setting == USES_SETTINGS.get(i)) {
+                return (double) trade.maxUses;
+            }
+            int slot = ITEM_SETTINGS.get(i).indexOf(setting);
+            if (slot >= 0) {
+                // the item only: its amount is a setting of its own
+                CompoundTag data = trade.data[slot];
+                return new ItemSpec(trade.id(Slot.values()[slot]), 1, data == null ? null : data.copy());
+            }
+            int count = COUNT_SETTINGS.get(i).indexOf(setting);
+            if (count >= 0) {
+                return (double) trade.count(Slot.values()[count]);
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        for (int i = 0; i < trades.size() && i < MAX_TRADES; i++) {
+            Offer trade = trades.get(i);
+            if (setting == USES_SETTINGS.get(i) && value instanceof Double uses) {
+                trade.maxUses = clampUses(uses);
+            }
+            int slot = ITEM_SETTINGS.get(i).indexOf(setting);
+            if (slot >= 0 && value instanceof ItemSpec item) {
+                trade.setId(Slot.values()[slot], item.id);
+                trade.data[slot] = item.data == null ? null : item.data.copy();
+            }
+            int count = COUNT_SETTINGS.get(i).indexOf(setting);
+            if (count >= 0 && value instanceof Double amount) {
+                trade.setCount(Slot.values()[count], (int) Math.round(Math.max(1, Math.min(MAX_COUNT, amount))));
+            }
+        }
+    }
+
+    private static int clampUses(double uses) {
+        return Mth.clamp((int) Math.round(uses), 1, MAX_USES);
+    }
+
+    // The trades as offered when the block runs: items and uses set by value blocks replaced.
+    public List<Offer> offers(@Nullable BlockContext context) {
+        if (!hasExternal()) {
+            return trades;
+        }
+        List<Offer> offers = new ArrayList<>();
+        for (int i = 0; i < trades.size(); i++) {
+            Offer trade = trades.get(i).copy();
+            if (i < MAX_TRADES) {
+                trade.maxUses = clampUses(valueOf(usesSetting(i), (double) trade.maxUses, context));
+                for (Slot slot : Slot.values()) {
+                    ExternalSetting<ItemSpec> setting = itemSetting(i, slot);
+                    ItemSpec item = valueOf(setting, null, context);
+                    if (item != null) {
+                        trade.setId(slot, item.id);
+                        trade.data[slot.ordinal()] = item.data == null ? null : item.data.copy();
+                    }
+                    double count = valueOf(countSetting(i, slot), (double) trade.count(slot), context);
+                    trade.setCount(slot, (int) Math.round(Math.max(1, Math.min(MAX_COUNT, count))));
+                }
+            }
+            offers.add(trade);
+        }
+        return offers;
+    }
+
+    // Before trade index is removed: its value blocks go, the next trades' move up with them.
+    public void removeTradeExternals(int index) {
+        for (ExternalSetting<?> setting : tradeSettings(index)) {
+            setExternal(setting.key(), false);
+        }
+        for (int i = index; i + 1 < MAX_TRADES; i++) {
+            List<ExternalSetting<?>> from = tradeSettings(i + 1);
+            List<ExternalSetting<?>> to = tradeSettings(i);
+            for (int k = 0; k < from.size(); k++) {
+                moveExternal(from.get(k).key(), to.get(k).key());
+            }
+        }
+    }
+
+    private static List<ExternalSetting<?>> tradeSettings(int index) {
+        List<ExternalSetting<?>> settings = new ArrayList<>(ITEM_SETTINGS.get(index));
+        settings.addAll(COUNT_SETTINGS.get(index));
+        settings.add(USES_SETTINGS.get(index));
+        return settings;
+    }
+
+    @Override
     public BlockKind kind() {
         return BlockKinds.TRADE;
     }
@@ -245,6 +385,6 @@ public final class Trade extends Program {
         for (Offer trade : trades) {
             copy.add(trade.copy());
         }
-        return new Trade(id, copy);
+        return copyExternals(new Trade(id, copy));
     }
 }

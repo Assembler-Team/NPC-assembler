@@ -30,6 +30,24 @@ public final class ItemRequest extends Program {
     public static final String DEFAULT_CONFIRM_YES = "Yes";
     public static final String DEFAULT_CONFIRM_NO = "No";
 
+    // the item and its amount share the "Item" line (an Item value block has no amount)
+    public static final ExternalSetting<ItemSpec> ITEM_SETTING =
+            new ExternalSetting<>("item", "npc_assembler.editor.line.request_item", ItemValue.TYPE);
+    public static final ExternalSetting<Double> COUNT_SETTING =
+            new ExternalSetting<>("item_count", "npc_assembler.editor.line.request_item", ValueType.NUMBER, "item");
+    public static final ExternalSetting<Boolean> CONSUME_SETTING =
+            new ExternalSetting<>("consume", "npc_assembler.editor.line.request_consume", ValueType.BOOLEAN);
+    public static final ExternalSetting<String> CONFIRM_SETTING =
+            new ExternalSetting<>("confirm_text", "npc_assembler.editor.line.request_confirm", ValueType.TEXT);
+    public static final ExternalSetting<String> YES_SETTING =
+            new ExternalSetting<>("confirm_yes", "npc_assembler.editor.line.request_yes", ValueType.TEXT);
+    public static final ExternalSetting<String> NO_SETTING =
+            new ExternalSetting<>("confirm_no", "npc_assembler.editor.line.request_no", ValueType.TEXT);
+    public static final ExternalSetting<Double> LIMIT_SETTING =
+            new ExternalSetting<>("limit", "npc_assembler.editor.line.limit_max", ValueType.NUMBER);
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = List.of(ITEM_SETTING, COUNT_SETTING,
+            CONSUME_SETTING, CONFIRM_SETTING, YES_SETTING, NO_SETTING, LIMIT_SETTING);
+
     public ItemSpec item;
     public boolean consume;
     public UseLimit limit;
@@ -53,6 +71,40 @@ public final class ItemRequest extends Program {
     }
 
     @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public Object ownValue(ExternalSetting<?> setting) {
+        if (setting == CONSUME_SETTING) {
+            return consume;
+        } else if (setting == CONFIRM_SETTING) {
+            return confirmText;
+        } else if (setting == YES_SETTING) {
+            return confirmYes;
+        } else if (setting == NO_SETTING) {
+            return confirmNo;
+        }
+        return Reward.itemOwnValue(setting, ITEM_SETTING, COUNT_SETTING, LIMIT_SETTING, item, limit);
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        if (setting == CONSUME_SETTING && value instanceof Boolean on) {
+            consume = on;
+        } else if (setting == CONFIRM_SETTING && value instanceof String text) {
+            confirmText = text;
+        } else if (setting == YES_SETTING && value instanceof String text) {
+            confirmYes = text;
+        } else if (setting == NO_SETTING && value instanceof String text) {
+            confirmNo = text;
+        } else {
+            Reward.setItemOwnValue(setting, value, ITEM_SETTING, COUNT_SETTING, LIMIT_SETTING, item, limit);
+        }
+    }
+
+    @Override
     public BlockKind kind() {
         return BlockKinds.ITEM_REQUEST;
     }
@@ -60,12 +112,13 @@ public final class ItemRequest extends Program {
     @Override
     protected boolean needsId() {
         // the use counters are stored under the block's id
-        return limit.max > 0;
+        return limit.max > 0 || isExternal(LIMIT_SETTING.key());
     }
 
     @Override
     public int branchCount() {
-        return limit.max > 0 ? 3 : 2;
+        // a limit from a value block may be reached: show Already done
+        return needsId() ? 3 : 2;
     }
 
     @Override
@@ -90,21 +143,25 @@ public final class ItemRequest extends Program {
 
     @Override
     public BlockResult run(BlockContext context) {
-        if (limit.reached(context, id)) {
+        if (Reward.limitOf(this, LIMIT_SETTING, limit, context).reached(context, id)) {
             return BlockResult.branch(Output.DONE);
         }
+        ItemSpec item = Reward.itemOf(this, ITEM_SETTING, COUNT_SETTING, this.item, context);
         if (item.countIn(context.player()) < item.count) {
             ClientboundItemPopup.send(context.player(), ClientboundItemPopup.Kind.MISSING, item);
             return BlockResult.branch(Output.NOT_OK);
         }
         ClientboundItemPopup.send(context.player(), ClientboundItemPopup.Kind.HAS_ITEMS, item);
-        if (!consume) {
+        if (!valueOf(CONSUME_SETTING, consume, context)) {
             context.addUse(id);
             return BlockResult.branch(Output.OK);
         }
         String name = item.name(context.level().registryAccess());
-        String question = context.fillText(confirmText, Map.of("amount", Integer.toString(item.count), "item", name));
-        return BlockResult.ask(question, List.of(context.fillText(confirmYes), context.fillText(confirmNo)), answer -> {
+        String question = context.fillText(valueOf(CONFIRM_SETTING, confirmText, context),
+                Map.of("amount", Integer.toString(item.count), "item", name));
+        List<String> answers = List.of(context.fillText(valueOf(YES_SETTING, confirmYes, context)),
+                context.fillText(valueOf(NO_SETTING, confirmNo, context)));
+        return BlockResult.ask(question, answers, answer -> {
             // checked again: the items may have moved since the question was asked
             if (answer == 0 && !context.isFinished() && item.takeFrom(context.player())) {
                 context.addUse(id);
@@ -150,7 +207,7 @@ public final class ItemRequest extends Program {
 
     @Override
     public ItemRequest copy() {
-        ItemRequest copy = new ItemRequest(id, item.copy(), consume, limit.copy());
+        ItemRequest copy = copyExternals(new ItemRequest(id, item.copy(), consume, limit.copy()));
         copy.confirmText = confirmText;
         copy.confirmYes = confirmYes;
         copy.confirmNo = confirmNo;

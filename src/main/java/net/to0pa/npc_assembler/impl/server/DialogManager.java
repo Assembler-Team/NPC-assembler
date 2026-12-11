@@ -50,6 +50,7 @@ public final class DialogManager {
                 switch (NpcWandItem.mode(held)) {
                     case EDIT -> openEditor(serverPlayer, target);
                     case MOVE, COPY -> NpcWandItem.pickNpc(serverPlayer, held, target);
+                    case COPY_PROGRAM -> NpcWandItem.copyProgram(serverPlayer, held, target);
                     case REMOVE -> removeEntity(serverPlayer, target);
                 }
             }

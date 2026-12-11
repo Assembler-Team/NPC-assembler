@@ -26,6 +26,15 @@ public final class Reward extends Program {
     private static final String[] LABELS = {"reward_given", "reward_claimed"};
     private static final String[] KEYS = {"given", "claimed"};
 
+    // the item and its amount share the "Item" line (an Item value block has no amount)
+    public static final ExternalSetting<ItemSpec> ITEM_SETTING =
+            new ExternalSetting<>("item", "npc_assembler.editor.line.reward_item", ItemValue.TYPE);
+    public static final ExternalSetting<Double> COUNT_SETTING =
+            new ExternalSetting<>("item_count", "npc_assembler.editor.line.reward_item", ValueType.NUMBER, "item");
+    public static final ExternalSetting<Double> LIMIT_SETTING =
+            new ExternalSetting<>("limit", "npc_assembler.editor.line.limit_max", ValueType.NUMBER);
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = List.of(ITEM_SETTING, COUNT_SETTING, LIMIT_SETTING);
+
     public ItemSpec item;
     public UseLimit limit;
     public final List<List<Program>> branches = new ArrayList<>(List.of(new ArrayList<>(), new ArrayList<>()));
@@ -41,6 +50,65 @@ public final class Reward extends Program {
     }
 
     @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public Object ownValue(ExternalSetting<?> setting) {
+        return itemOwnValue(setting, ITEM_SETTING, COUNT_SETTING, LIMIT_SETTING, item, limit);
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        setItemOwnValue(setting, value, ITEM_SETTING, COUNT_SETTING, LIMIT_SETTING, item, limit);
+    }
+
+    // Shared with Item request: an item setting without its amount, the amount, and the use limit.
+    static Object itemOwnValue(ExternalSetting<?> setting, ExternalSetting<ItemSpec> itemSetting,
+                               ExternalSetting<Double> countSetting, ExternalSetting<Double> limitSetting,
+                               ItemSpec item, UseLimit limit) {
+        if (setting == itemSetting) {
+            return new ItemSpec(item.id, 1, item.data == null ? null : item.data.copy());
+        } else if (setting == countSetting) {
+            return (double) item.count;
+        } else if (setting == limitSetting) {
+            return (double) limit.max;
+        }
+        return null;
+    }
+
+    static void setItemOwnValue(ExternalSetting<?> setting, Object value, ExternalSetting<ItemSpec> itemSetting,
+                                ExternalSetting<Double> countSetting, ExternalSetting<Double> limitSetting,
+                                ItemSpec item, UseLimit limit) {
+        if (setting == itemSetting && value instanceof ItemSpec newItem) {
+            item.setId(newItem.id);
+            item.data = newItem.data == null ? null : newItem.data.copy();
+        } else if (setting == countSetting && value instanceof Double amount) {
+            item.count = ItemSpec.clampCount((int) Math.round(amount));
+        } else if (setting == limitSetting && value instanceof Double max) {
+            limit.max = limit.withMax(max).max;
+        }
+    }
+
+    // The item while the block runs: an Item value block in its hole replaces it, a Number value block its amount.
+    static ItemSpec itemOf(Program block, ExternalSetting<ItemSpec> itemSetting, ExternalSetting<Double> countSetting,
+                           ItemSpec own, BlockContext context) {
+        if (!block.hasExternal()) {
+            return own;
+        }
+        ItemSpec item = block.valueOf(itemSetting, own, context);
+        double count = block.valueOf(countSetting, (double) own.count, context);
+        return new ItemSpec(item.id, Double.isNaN(count) ? own.count : (int) Math.round(Math.min(count, ItemSpec.MAX_COUNT)),
+                item.data == null ? null : item.data.copy());
+    }
+
+    // The use limit while the block runs: its maximum may come from a Number value block.
+    static UseLimit limitOf(Program block, ExternalSetting<Double> limitSetting, UseLimit own, BlockContext context) {
+        return block.isExternal(limitSetting.key()) ? own.withMax(block.valueOf(limitSetting, (double) own.max, context)) : own;
+    }
+
+    @Override
     public BlockKind kind() {
         return BlockKinds.REWARD;
     }
@@ -48,12 +116,13 @@ public final class Reward extends Program {
     @Override
     protected boolean needsId() {
         // the use counters are stored under the block's id
-        return limit.max > 0;
+        return limit.max > 0 || isExternal(LIMIT_SETTING.key());
     }
 
     @Override
     public int branchCount() {
-        return limit.max > 0 ? 2 : 1;
+        // a limit from a value block may be reached: show Already claimed
+        return needsId() ? 2 : 1;
     }
 
     @Override
@@ -78,11 +147,14 @@ public final class Reward extends Program {
 
     @Override
     public BlockResult run(BlockContext context) {
-        if (limit.reached(context, id)) {
+        if (limitOf(this, LIMIT_SETTING, limit, context).reached(context, id)) {
             return BlockResult.branch(Output.CLAIMED);
         }
-        item.giveTo(context.player());
-        ClientboundItemPopup.send(context.player(), ClientboundItemPopup.Kind.GIFT, item);
+        ItemSpec item = itemOf(this, ITEM_SETTING, COUNT_SETTING, this.item, context);
+        // the gift popup only when the items were really given (never on the limit-reached path above)
+        if (item.giveTo(context.player())) {
+            ClientboundItemPopup.send(context.player(), ClientboundItemPopup.Kind.GIFT, item);
+        }
         context.addUse(id);
         return BlockResult.branch(Output.GIVEN);
     }
@@ -103,7 +175,7 @@ public final class Reward extends Program {
 
     @Override
     public Reward copy() {
-        Reward copy = new Reward(id, item.copy(), limit.copy());
+        Reward copy = copyExternals(new Reward(id, item.copy(), limit.copy()));
         for (int i = 0; i < branches.size(); i++) {
             copy.branches.get(i).addAll(copyList(branches.get(i)));
         }

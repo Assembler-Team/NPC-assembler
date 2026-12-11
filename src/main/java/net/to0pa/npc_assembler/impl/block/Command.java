@@ -8,12 +8,15 @@ import net.minecraft.util.StringRepresentable;
 import net.to0pa.npc_assembler.api.BlockContext;
 import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.BlockResult;
+import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueInput;
 import net.to0pa.npc_assembler.impl.backport.valueio.ValueOutput;
 import org.jetbrains.annotations.ApiStatus;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -35,6 +38,11 @@ public final class Command extends Program {
         }
     }
 
+    // a Text value block gives the commands, one per line (Run as is a choice no value block gives)
+    public static final ExternalSetting<String> COMMANDS_SETTING =
+            new ExternalSetting<>("commands", "npc_assembler.editor.line.commands", ValueType.TEXT);
+    private static final List<ExternalSetting<?>> EXTERNAL_SETTINGS = List.of(COMMANDS_SETTING);
+
     public List<String> commands;
     public RunAs runAs;
 
@@ -42,6 +50,27 @@ public final class Command extends Program {
         super(id);
         this.commands = commands;
         this.runAs = runAs;
+    }
+
+    @Override
+    public List<ExternalSetting<?>> externalSettings() {
+        return EXTERNAL_SETTINGS;
+    }
+
+    @Override
+    public Object ownValue(ExternalSetting<?> setting) {
+        return setting == COMMANDS_SETTING ? String.join("\n", commands) : null;
+    }
+
+    @Override
+    public void setOwnValue(ExternalSetting<?> setting, Object value) {
+        if (setting == COMMANDS_SETTING && value instanceof String text) {
+            commands = lines(text);
+        }
+    }
+
+    private static List<String> lines(String text) {
+        return new ArrayList<>(Arrays.asList(text.split("\n", -1)));
     }
 
     @Override
@@ -64,7 +93,7 @@ public final class Command extends Program {
 
     @Override
     public Command copy() {
-        return new Command(id, new ArrayList<>(commands), runAs);
+        return copyExternals(new Command(id, new ArrayList<>(commands), runAs));
     }
 
     public static Command createDefault() {
@@ -82,6 +111,9 @@ public final class Command extends Program {
             source = server.createCommandSourceStack().withPosition(context.source().position()).withLevel(context.level());
         }
         source = source.withPermission(4).withSuppressedOutput();
+        List<String> commands = isExternal(COMMANDS_SETTING.key())
+                ? lines(valueOf(COMMANDS_SETTING, String.join("\n", this.commands), context))
+                : this.commands;
         for (String raw : commands) {
             String command = raw.trim();
             if (command.isEmpty()) {
