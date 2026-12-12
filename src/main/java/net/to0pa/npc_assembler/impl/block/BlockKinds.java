@@ -41,11 +41,14 @@ public final class BlockKinds {
     public static final BlockKind DESTROY_BLOCK = builtin("destroy_block", DestroyBlock::read, DestroyBlock::createDefault, BlockCategories.WORLD);
     public static final BlockKind NUMBER_VALUE = builtin("number_value", NumberValue::read, NumberValue::createDefault, BlockCategories.DATA);
     public static final BlockKind CALCULATION_VALUE = builtin("calculation_value", CalculationValue::read, CalculationValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind RANDOM_VALUE = builtin("random_value", RandomValue::read, RandomValue::createDefault, BlockCategories.DATA);
     public static final BlockKind COMPARE_VALUE = builtin("compare_value", CompareValue::read, CompareValue::createDefault, BlockCategories.DATA);
     public static final BlockKind TIME_UNIT_VALUE = builtin("time_unit_value", TimeUnitValue::read, TimeUnitValue::createDefault, BlockCategories.DATA);
     public static final BlockKind TEXT_VALUE = builtin("text_value", TextValue::read, TextValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind MERGE_TEXT_VALUE = builtin("merge_text_value", MergeTextValue::read, MergeTextValue::createDefault, BlockCategories.DATA);
     public static final BlockKind COMPARE_TEXT_VALUE = builtin("compare_text_value", CompareTextValue::read, CompareTextValue::createDefault, BlockCategories.DATA);
     public static final BlockKind BLOCK_VALUE = builtin("block_value", BlockValue::read, BlockValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind GET_BLOCK_VALUE = builtin("get_block_value", GetBlockValue::read, GetBlockValue::createDefault, BlockCategories.DATA);
     public static final BlockKind COMPARE_BLOCK_VALUE = builtin("compare_block_value", CompareSlotValue::readBlocks, CompareSlotValue::createBlocks, BlockCategories.DATA);
     public static final BlockKind ITEM_VALUE = builtin("item_value", ItemValue::read, ItemValue::createDefault, BlockCategories.DATA);
     public static final BlockKind COMPARE_ITEM_VALUE = builtin("compare_item_value", CompareSlotValue::readItems, CompareSlotValue::createItems, BlockCategories.DATA);

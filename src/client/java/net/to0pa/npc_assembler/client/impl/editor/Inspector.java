@@ -1070,9 +1070,45 @@ public final class Inspector implements BlockPanel {
                 worldBlock.y += sign * info.homeY;
                 worldBlock.z += sign * info.homeZ;
             }
+            shiftGetBlockValues(block, sign, info);
         });
         info.relative = relative;
         screen.rebuildInspector();
+    }
+
+    // The Get block at value blocks in a block's holes (and in theirs), moved like the World blocks' positions.
+    private static void shiftGetBlockValues(Program block, int sign, NpcInfo info) {
+        for (ExternalSetting<?> setting : block.externalSettings()) {
+            ValueBlock<?> value = block.input(setting.key());
+            if (value == null) {
+                continue;
+            }
+            if (value instanceof GetBlockValue get) {
+                get.x += sign * info.homeX;
+                get.y += sign * info.homeY;
+                get.z += sign * info.homeZ;
+            }
+            shiftGetBlockValues(value, sign, info);
+        }
+    }
+
+    // Get block at (in its popup): X Y Z with one coin (their holes are inside the block), and the button to click the
+    // block instead.
+    void buildGetBlock(GetBlockValue block) {
+        caption(screen.program().info.relative ? "npc_assembler.editor.walk_offset" : "npc_assembler.editor.walk_position");
+        row(1, 1, 1);
+        external(GetBlockValue.X_SETTING.key());
+        intField(null, block.x, value -> block.x = value);
+        external(GetBlockValue.Y_SETTING.key());
+        intField(null, block.y, value -> block.y = value);
+        external(GetBlockValue.Z_SETTING.key());
+        intField(null, block.z, value -> block.z = value);
+        choosePositionButton(PositionPicker.Mode.BLOCK, clicked -> {
+            BlockPos here = walkPosition(screen.program(), clicked);
+            block.x = here.getX();
+            block.y = here.getY();
+            block.z = here.getZ();
+        });
     }
 
     static BlockPos walkPosition(NpcProgram program, BlockPos here) {
@@ -1186,6 +1222,22 @@ public final class Inspector implements BlockPanel {
     }
 
     static final double LOOK_REACH = 64.0;
+
+    // Get block at, made from the palette: the block under the player's crosshair, like the World blocks.
+    static void setToLookedAtBlock(NpcProgram program, GetBlockValue block) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null) {
+            return;
+        }
+        BlockPos here = player.blockPosition();
+        if (player.pick(LOOK_REACH, 1.0F, false) instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+            here = hit.getBlockPos();
+        }
+        here = walkPosition(program, here);
+        block.x = here.getX();
+        block.y = here.getY();
+        block.z = here.getZ();
+    }
 
     // The block under the player's crosshair (entities ignored, up to 64 blocks), else the player's position.
     static void setToLookedAtBlock(NpcProgram program, WorldBlock block) {

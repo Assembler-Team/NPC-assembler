@@ -213,10 +213,14 @@ final class EditorLayout {
             layoutHole(block, NotValue.INPUT, x + notChildX(not), y - 1, slotWidth(block, NotValue.INPUT));
             return;
         }
-        if (block instanceof InlineValue<?> calc) {
+        if (block instanceof InlineValue<?> calc && hasInlineHoles(calc)) {
             // the holes sit inside the block, side by side
-            for (int i = 0; i < calc.externalSettings().size(); i++) {
-                ExternalSetting<?> setting = calc.externalSettings().get(i);
+            List<ExternalSetting<?>> inline = calc.holes();
+            for (int i = 0; i < inline.size(); i++) {
+                ExternalSetting<?> setting = inline.get(i);
+                if (isTextSlot(calc, setting)) {
+                    continue; // shown as its value's text, no hole
+                }
                 layoutHole(block, setting, x + calcHoleX(calc, i), y + calcHoleY(calc, setting), slotWidth(block, setting));
             }
             return;
@@ -279,11 +283,12 @@ final class EditorLayout {
     // Height of a setting's hole: taller for an item slot value block (Block, Item), Logic's pointy hole, and as tall
     // as a taller value block in it (a Calculation) plus its shading.
     static int holeHeight(Program block, ExternalSetting<?> setting) {
-        if (SlotValue.isSlotType(setting.type())) {
+        ValueBlock<?> value = block.input(setting.key());
+        // a Block hole holding a value block without a slot (Get block at) is as tall as that block needs
+        if (SlotValue.isSlotType(setting.type()) && (value == null || value instanceof SlotValue)) {
             return HOLE_H + SLOT_EXTRA_H;
         }
         int min = pointy(setting.type()) ? LOGIC_HOLE_H : HOLE_H;
-        ValueBlock<?> value = block.input(setting.key());
         return value != null ? Math.max(min, valueHeight(value) + 2) : min;
     }
 
@@ -300,22 +305,30 @@ final class EditorLayout {
         return h;
     }
 
-    // Where an inline value block's hole starts (Calculation, comparisons, Not), from the block's left:
-    // [prefix] [hole 0] symbol [hole 1]
+    // Whether an inline value block shows holes (Get block at has none while its position isn't external, and is
+    // then drawn like a plain value block).
+    static boolean hasInlineHoles(InlineValue<?> calc) {
+        return !calc.holes().isEmpty();
+    }
+
+    // A setting of an inline value block shown as text instead of a hole (Random number's min or max while the other
+    // one is external).
+    static boolean isTextSlot(Program block, ExternalSetting<?> setting) {
+        return block instanceof InlineValue<?> calc && !block.isExternal(setting.key()) && calc.inlineText(setting) != null;
+    }
+
+    // Where an inline value block's hole starts (Calculation, comparisons, Not, Random number, Get block at), from the
+    // block's left: [prefix] [hole 0] symbol [hole 1] (symbol [hole 2])
     static int calcHoleX(InlineValue<?> calc, int index) {
         int x = padLeft(calc);
         if (calc.prefixKey() != null) {
             x += prefixWidth(calc) + CALC_GAP;
         }
-        if (index == 0) {
-            return x;
+        List<ExternalSetting<?>> holes = calc.holes();
+        for (int i = 0; i < index; i++) {
+            x += slotWidth(calc, holes.get(i)) + CALC_GAP + operatorWidth(calc) + CALC_GAP;
         }
-        return x + slotWidth(calc, calc.externalSettings().get(0)) + CALC_GAP + operatorWidth(calc) + CALC_GAP;
-    }
-
-    // Where the symbol between the two holes is drawn, from the block's left.
-    static int calcOperatorX(InlineValue<?> calc) {
-        return calcHoleX(calc, 0) + slotWidth(calc, calc.externalSettings().get(0)) + CALC_GAP;
+        return x;
     }
 
     static int padLeft(InlineValue<?> calc) {
@@ -328,7 +341,7 @@ final class EditorLayout {
     }
 
     static int operatorWidth(InlineValue<?> calc) {
-        return Minecraft.getInstance().font.width(calc.symbol());
+        return Minecraft.getInstance().font.width(calc.symbolText());
     }
 
     // Not: the word "not" in a pointy block whose point fits the notch of the Logic block placed after it.
@@ -356,10 +369,13 @@ final class EditorLayout {
 
     // How wide a setting's hole is: as wide as the value block in it, so their outlines overlap.
     static int slotWidth(Program block, ExternalSetting<?> setting) {
-        if (SlotValue.isSlotType(setting.type())) {
-            return SLOT_VALUE_W; // the item slot value blocks have one size
+        if (isTextSlot(block, setting)) {
+            return Minecraft.getInstance().font.width(((InlineValue<?>) block).inlineText(setting));
         }
         ValueBlock<?> value = block.input(setting.key());
+        if (SlotValue.isSlotType(setting.type()) && (value == null || value instanceof SlotValue)) {
+            return SLOT_VALUE_W; // the item slot value blocks have one size
+        }
         // a value block's hole is exactly as wide as it (the outlines overlap); an empty one has a set width
         return value != null ? valueWidth(value) : pointy(setting.type()) ? LOGIC_VALUE_MIN_W : HOLE_W;
     }
@@ -432,8 +448,8 @@ final class EditorLayout {
             ValueBlock<?> child = not.input(NotValue.INPUT.key());
             return child == null ? notOwnWidth(not) : notChildX(not) + valueWidth(child);
         }
-        if (value instanceof InlineValue<?> calc) {
-            List<ExternalSetting<?>> holes = calc.externalSettings();
+        if (value instanceof InlineValue<?> calc && hasInlineHoles(calc)) {
+            List<ExternalSetting<?>> holes = calc.holes();
             int last = holes.size() - 1;
             return calcHoleX(calc, last) + slotWidth(calc, holes.get(last)) + (pointy(calc.valueType()) ? POINTY_PAD_RIGHT : CALC_PAD_RIGHT);
         }
@@ -464,10 +480,10 @@ final class EditorLayout {
             ValueBlock<?> child = not.input(NotValue.INPUT.key());
             return child == null ? LOGIC_VALUE_H : valueHeight(child);
         }
-        if (value instanceof InlineValue<?> calc) {
+        if (value instanceof InlineValue<?> calc && hasInlineHoles(calc)) {
             // grows with what is in its holes (another Calculation is taller)
             int h = 0;
-            for (ExternalSetting<?> setting : calc.externalSettings()) {
+            for (ExternalSetting<?> setting : calc.holes()) {
                 h = Math.max(h, holeHeight(calc, setting));
             }
             return h + CALC_PAD_Y * 2;

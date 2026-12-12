@@ -357,7 +357,10 @@ public final class BlockPainter {
             }
         }
         graphics.flush();
-        drawHoleShadow(graphics, shape, x, y, w, h, rows, stretch);
+        if (!palette) {
+            // no cast shadow in the palette's holes (To0pa)
+            drawHoleShadow(graphics, shape, x, y, w, h, rows, stretch);
+        }
         RenderSystem.enableBlend();
         int[] shading = shading(skin(owner.kind()));
         blitHole(graphics, shape, shape.dark(), x, y, w, rows, shading[0]);
@@ -547,12 +550,19 @@ public final class BlockPainter {
             }
             return;
         }
-        if (value instanceof InlineValue<?> calc) {
-            // [prefix] [hole] (symbol [hole])
+        if (value instanceof InlineValue<?> calc && EditorLayout.hasInlineHoles(calc)) {
+            // [prefix] [hole] (symbol [hole]...)
             graphics.flush();
-            List<ExternalSetting<?>> holes = calc.externalSettings();
+            List<ExternalSetting<?>> holes = calc.holes();
+            BlockEditor<Program> textEditor = BlockEditors.of(value);
             for (int i = 0; i < holes.size(); i++) {
                 ExternalSetting<?> setting = holes.get(i);
+                if (EditorLayout.isTextSlot(calc, setting)) {
+                    // a setting that isn't external: its value as text
+                    graphics.drawString(font, calc.inlineText(setting), x + EditorLayout.calcHoleX(calc, i),
+                            y + EditorLayout.valueTextY(value), textEditor.textColor(theme), theme.blockTextShadow != 0);
+                    continue;
+                }
                 drawFilledHole(graphics, font, calc, setting, x + EditorLayout.calcHoleX(calc, i),
                         y + EditorLayout.calcHoleY(calc, setting), EditorLayout.slotWidth(calc, setting));
             }
@@ -562,9 +572,10 @@ public final class BlockPainter {
                 graphics.drawString(font, Component.translatable(calc.prefixKey()), x + EditorLayout.padLeft(calc), textY,
                         editor.textColor(theme), theme.blockTextShadow != 0);
             }
-            if (holes.size() > 1) {
-                graphics.drawString(font, calc.symbol(), x + EditorLayout.calcOperatorX(calc), textY,
-                        editor.textColor(theme), theme.blockTextShadow != 0);
+            // the symbol between each two holes
+            for (int i = 1; i < holes.size(); i++) {
+                int symbolX = x + EditorLayout.calcHoleX(calc, i) - EditorLayout.CALC_GAP - EditorLayout.operatorWidth(calc);
+                graphics.drawString(font, calc.symbolText(), symbolX, textY, editor.textColor(theme), theme.blockTextShadow != 0);
             }
             return;
         }

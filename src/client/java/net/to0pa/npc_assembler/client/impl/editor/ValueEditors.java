@@ -1,5 +1,6 @@
 package net.to0pa.npc_assembler.client.impl.editor;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.to0pa.npc_assembler.NpcAssembler;
@@ -10,6 +11,7 @@ import net.to0pa.npc_assembler.client.api.BlockPanel;
 import net.to0pa.npc_assembler.impl.block.BlockKinds;
 import net.to0pa.npc_assembler.impl.block.BlockValue;
 import net.to0pa.npc_assembler.impl.block.ItemValue;
+import net.to0pa.npc_assembler.impl.block.MergeTextValue;
 import net.to0pa.npc_assembler.impl.block.NumberValue;
 import net.to0pa.npc_assembler.impl.block.BooleanValue;
 import net.to0pa.npc_assembler.impl.block.CalculationValue;
@@ -19,6 +21,8 @@ import net.to0pa.npc_assembler.impl.block.CompareTextValue;
 import net.to0pa.npc_assembler.impl.block.DataCondition;
 import net.to0pa.npc_assembler.impl.block.DataValue;
 import net.to0pa.npc_assembler.impl.block.EditData;
+import net.to0pa.npc_assembler.impl.block.GetBlockValue;
+import net.to0pa.npc_assembler.impl.block.RandomValue;
 import net.to0pa.npc_assembler.impl.block.NotValue;
 import net.to0pa.npc_assembler.impl.block.TextValue;
 import net.to0pa.npc_assembler.impl.block.TimeUnitValue;
@@ -51,6 +55,30 @@ final class ValueEditors {
             public void buildPanel(BlockPanel panel, BlockValue block) {
                 // blocks only: the picker lists only blocks and other typed ids are refused
                 ((Inspector) panel).blockField("npc_assembler.editor.value", block.item);
+            }
+        });
+        // "Get block at": shows "Block at x y z" while its position isn't external, else block at [x] [y] [z] (holes)
+        BlockEditors.register(BlockKinds.GET_BLOCK_VALUE, new BlockEditor<GetBlockValue>() {
+            @Override
+            public String summary(GetBlockValue block, NpcProgram program) {
+                if (program == null && Minecraft.getInstance().screen instanceof EditorScreen editor) {
+                    program = editor.program(); // value blocks are drawn without their program
+                }
+                String prefix = program != null && program.info.relative ? "~" : "";
+                return Component.translatable("npc_assembler.editor.get_block_summary",
+                        prefix + block.x + " " + prefix + block.y + " " + prefix + block.z).getString();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, GetBlockValue block) {
+                ((Inspector) panel).buildGetBlock(block);
+            }
+
+            @Override
+            public void onCreated(GetBlockValue block) {
+                if (Minecraft.getInstance().screen instanceof EditorScreen editor) {
+                    Inspector.setToLookedAtBlock(editor.program(), block);
+                }
             }
         });
         BlockEditors.register(BlockKinds.ITEM_VALUE, new BlockEditor<ItemValue>() {
@@ -97,6 +125,33 @@ final class ValueEditors {
             public void buildPanel(BlockPanel panel, CalculationValue block) {
                 panel.choice("npc_assembler.editor.operator", List.of(CalculationValue.Operator.values()), block.operator,
                         value -> Component.translatable(value.translationKey()), value -> block.operator = value);
+            }
+        });
+        BlockEditors.register(BlockKinds.RANDOM_VALUE, new BlockEditor<RandomValue>() {
+            @Override
+            public String summary(RandomValue block, NpcProgram program) {
+                // shown while min and max are both internal (else the text and holes are drawn inside the block)
+                return Component.translatable("npc_assembler.editor.random_value_summary", block.min, block.max).getString();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, RandomValue block) {
+                panel.label(Component.translatable("npc_assembler.editor.random_value_help"));
+                panel.external(RandomValue.MIN.key());
+                panel.intField("npc_assembler.editor.line.random_min", block.min, value -> block.min = RandomValue.clamp(value));
+                panel.external(RandomValue.MAX.key());
+                panel.intField("npc_assembler.editor.line.random_max", block.max, value -> block.max = RandomValue.clamp(value));
+            }
+        });
+        BlockEditors.register(BlockKinds.MERGE_TEXT_VALUE, new BlockEditor<MergeTextValue>() {
+            @Override
+            public String summary(MergeTextValue block, NpcProgram program) {
+                return ""; // its text and holes are drawn inside it
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, MergeTextValue block) {
+                panel.label(Component.translatable("npc_assembler.editor.merge_text_value_help"));
             }
         });
         BlockEditors.register(BlockKinds.COMPARE_VALUE, new BlockEditor<CompareValue>() {
