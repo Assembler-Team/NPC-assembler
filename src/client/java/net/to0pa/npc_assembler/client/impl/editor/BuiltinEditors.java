@@ -334,6 +334,18 @@ public final class BuiltinEditors {
                 }
             }
         });
+        // skin: block_if_condition.png and its C-shape pieces (placeholder: the Random output pieces in Logic's blue)
+        BlockEditors.register(BlockKinds.IF_CONDITION, new BlockEditor<IfCondition>() {
+            @Override
+            public String summary(IfCondition block, NpcProgram program) {
+                return "";
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, IfCondition block) {
+                ((Inspector) panel).buildIf(block);
+            }
+        });
         // skin: block_random_output.png and its C-shape pieces (the default texture path)
         BlockEditors.register(BlockKinds.RANDOM_OUTPUT, new BlockEditor<RandomOutput>() {
             @Override

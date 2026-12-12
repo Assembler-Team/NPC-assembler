@@ -6,6 +6,12 @@ import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.NpcProgram;
 import net.to0pa.npc_assembler.api.Program;
 import net.to0pa.npc_assembler.api.ValueBlock;
+import net.to0pa.npc_assembler.api.ValueType;
+import net.to0pa.npc_assembler.impl.block.IfCondition;
+import net.to0pa.npc_assembler.impl.block.InlineValue;
+import net.to0pa.npc_assembler.impl.block.DataValue;
+import net.to0pa.npc_assembler.impl.block.NotValue;
+import net.to0pa.npc_assembler.client.api.BlockEditor;
 import net.to0pa.npc_assembler.impl.block.SlotValue;
 import org.jetbrains.annotations.ApiStatus;
 
@@ -40,10 +46,11 @@ final class EditorLayout {
     static final int SLOT_GAP = 4;
     // on an output's bar: where its text starts, and the top of its holes from the bar's top
     static final int BAR_TEXT_X = 8;
-    static final int BAR_LINE_TOP = 1;
+    // (3 px between the bar's edges and its holes: BAR_LINE_TOP above, BAR_LINES_EXTRA - 1 more below the line)
+    static final int BAR_LINE_TOP = 3;
+    static final int BAR_LINES_EXTRA = 4;
     static final int HOLE_H = 18;
     static final int VALUE_H = 16;
-    static final int VALUE_MIN_W = 39;
     // value blocks with an item slot (Block, Item): fixed size, the 16x16 item at (SLOT_ITEM_X, SLOT_ITEM_Y);
     static final int SLOT_VALUE_W = 36;
     static final int SLOT_VALUE_H = 24;
@@ -54,7 +61,22 @@ final class EditorLayout {
     static final int SLOT_EXTRA_H = SLOT_VALUE_H - VALUE_H;
     static final int SLOT_LINE_H = LINE_H + SLOT_EXTRA_H;
     static final int VALUE_TEXT_X = 9;
-    static final int VALUE_TEXT_Y = 4;
+    // Check entity data value: its text starts after the coloured strip on its left (and its rivets)
+    static final int DATA_VALUE_TEXT_X = 14;
+    // Logic (true/false) value blocks and their holes are pointy (To0pa's texture): 18 and 20 tall, fixed height
+    static final int LOGIC_VALUE_H = 18;
+    static final int LOGIC_HOLE_H = 20;
+    static final int LOGIC_VALUE_MIN_W = 40;
+    // between a value block's icon and its text
+    static final int VALUE_ICON_GAP = 3;
+    // Calculation / Compare: [hole] op [hole], the holes this far from the block's left and right edges (more for
+    // Compare's pointy ends) and from the operator, and CALC_PAD_Y above and below the taller hole
+    static final int CALC_PAD_LEFT = 7;
+    static final int CALC_PAD_RIGHT = 9;
+    static final int POINTY_PAD_LEFT = 8;
+    static final int POINTY_PAD_RIGHT = 8;
+    static final int CALC_GAP = 3;
+    static final int CALC_PAD_Y = 3;
 
     // While dragging over a gap, blocks under it move down by the stack's height (drawing only).
     private static List<Program> gapList;
@@ -74,8 +96,13 @@ final class EditorLayout {
 
     // The hole of an external setting, at the top-left of its outline (shading included).
     record HoleNode(Program owner, ExternalSetting<?> setting, int x, int y, int w, int h) {
+        // whether the value is of the type the hole takes (a filled hole takes it too: it replaces the one in it)
         boolean accepts(ValueBlock<?> value) {
-            return owner.input(setting.key()) == null && value.valueType() == setting.type();
+            return value.valueType() == setting.type();
+        }
+
+        boolean contains(double px, double py) {
+            return px >= x && px < x + w && py >= y && py < y + h;
         }
     }
 
@@ -85,7 +112,12 @@ final class EditorLayout {
         }
     }
 
-    record DropTarget(List<Program> list, int index, int x, int y) {
+    // above: set for the top of a loose stack, where a dragged stack snaps by its bottom (the loose stack then moves
+    // up by the dragged stack's height, so its blocks stay where they are)
+    record DropTarget(List<Program> list, int index, int x, int y, NpcProgram.LooseStack above) {
+        DropTarget(List<Program> list, int index, int x, int y) {
+            this(list, index, x, y, null);
+        }
     }
 
     final List<BlockNode> blocks = new ArrayList<>();
@@ -101,6 +133,9 @@ final class EditorLayout {
         layout.hatY = program.baseY;
         layout.layoutList(program.script, program.baseX, program.baseY + HAT_H, true);
         for (NpcProgram.LooseStack stack : program.loose) {
+            if (!stack.blocks.isEmpty() && !(stack.blocks.get(0) instanceof ValueBlock<?>)) {
+                layout.targets.add(new DropTarget(stack.blocks, 0, stack.x, stack.y, stack));
+            }
             layout.layoutList(stack.blocks, stack.x, stack.y, false);
         }
         return layout;
@@ -157,9 +192,10 @@ final class EditorLayout {
             int cy = y + headerHeight(block);
             for (int branch = 0; branch < block.branchCount(); branch++) {
                 cy += answerTop(branch);
-                int barH = answerHeight(block, branch);
+                int barH = barHeight(block, branch);
                 answers.add(new AnswerNode(block, branch, x, cy, w, barH));
-                layoutLineHoles(block, block.externalLines(branch), x + barHoleColumn(block, branch), cy + BAR_LINE_TOP);
+                layoutLineHoles(block, block.externalLines(branch), x + barHoleColumn(block, branch),
+                        barLinesTop(block, branch, y, cy));
                 cy += barH;
                 List<Program> body = block.branch(branch);
                 layoutList(body, x + BODY_INDENT, cy, true);
@@ -172,7 +208,32 @@ final class EditorLayout {
     // The holes of the block's external settings, and the value blocks in them (after the block, so they are
     // found first by clicks and drawn on top).
     private void layoutHoles(Program block, int x, int y) {
+        if (block instanceof NotValue not) {
+            // no visible hole: the Logic block snaps on its right, its notch around Not's point
+            layoutHole(block, NotValue.INPUT, x + notChildX(not), y - 1, slotWidth(block, NotValue.INPUT));
+            return;
+        }
+        if (block instanceof InlineValue<?> calc) {
+            // the holes sit inside the block, side by side
+            for (int i = 0; i < calc.externalSettings().size(); i++) {
+                ExternalSetting<?> setting = calc.externalSettings().get(i);
+                layoutHole(block, setting, x + calcHoleX(calc, i), y + calcHoleY(calc, setting), slotWidth(block, setting));
+            }
+            return;
+        }
         layoutLineHoles(block, block.externalLines(), x + holeColumn(block), y + linesTop());
+    }
+
+    // One hole, and the value block in it (and that one's holes).
+    private void layoutHole(Program block, ExternalSetting<?> setting, int holeX, int holeY, int w) {
+        HoleNode hole = new HoleNode(block, setting, holeX, holeY, w, holeHeight(block, setting));
+        holes.add(hole);
+        ValueBlock<?> value = block.input(setting.key());
+        if (value != null) {
+            int valueY = hole.y() + 1;
+            blocks.add(new BlockNode(value, null, -1, hole.x(), valueY, w, valueHeight(value), hole));
+            layoutHoles(value, hole.x(), valueY);
+        }
     }
 
     // Holes of some lines, the first line at top, each next one below the previous (see lineHeight).
@@ -180,59 +241,112 @@ final class EditorLayout {
         int lineY = top;
         for (List<ExternalSetting<?>> line : lines) {
             int holeX = column;
-            int holeY = lineY;
-            lineY += lineHeight(line);
             for (ExternalSetting<?> setting : line) {
                 int w = slotWidth(block, setting);
-                HoleNode hole = new HoleNode(block, setting, holeX, holeY, w, holeHeight(setting));
-                holes.add(hole);
-                ValueBlock<?> value = block.input(setting.key());
-                if (value != null) {
-                    int valueY = hole.y() + 1;
-                    blocks.add(new BlockNode(value, null, -1, hole.x(), valueY, w, valueHeight(value), hole));
-                    layoutHoles(value, hole.x(), valueY);
-                }
+                layoutHole(block, setting, holeX, lineY + holeTop(block, line, setting), w);
                 holeX += w + SLOT_GAP;
             }
+            lineY += lineHeight(block, line);
         }
     }
 
     // Height of the bar of output branch: taller while it shows holes (e.g. an external answer).
     static int answerHeight(Program block, int branch) {
         List<List<ExternalSetting<?>>> lines = block.externalLines(branch);
-        return lines.isEmpty() ? ANSWER_H : linesSpan(lines);
+        return lines.isEmpty() ? ANSWER_H : linesSpan(block, lines) + BAR_LINES_EXTRA;
     }
 
-    // Height of a line of holes: taller when it has a hole for an item slot value block (Block, Item).
-    static int lineHeight(List<ExternalSetting<?>> line) {
-        return hasSlotHole(line) ? SLOT_LINE_H : LINE_H;
+    // Height of a line of holes: its tallest hole plus 2 (taller for an item slot value block, a Logic hole, or a
+    // value block that grows, like a Calculation).
+    static int lineHeight(Program block, List<ExternalSetting<?>> line) {
+        int h = LINE_H;
+        for (ExternalSetting<?> setting : line) {
+            h = Math.max(h, holeHeight(block, setting) + LINE_H - HOLE_H);
+        }
+        return h;
     }
 
     // Where a line's label is, from the line's top: centred on the line's holes.
-    static int labelTop(List<ExternalSetting<?>> line) {
-        return LINE_TEXT_Y + (hasSlotHole(line) ? SLOT_EXTRA_H / 2 : 0);
+    static int labelTop(Program block, List<ExternalSetting<?>> line) {
+        return LINE_TEXT_Y + (lineHeight(block, line) - LINE_H) / 2;
     }
 
-    // Height of a setting's hole: taller for an item slot value block (Block, Item).
-    static int holeHeight(ExternalSetting<?> setting) {
-        return SlotValue.isSlotType(setting.type()) ? HOLE_H + SLOT_EXTRA_H : HOLE_H;
+    // Where a hole is, from its line's top: centred on the line (holes of different heights share a middle).
+    static int holeTop(Program block, List<ExternalSetting<?>> line, ExternalSetting<?> setting) {
+        return (lineHeight(block, line) - (LINE_H - HOLE_H) - holeHeight(block, setting)) / 2;
     }
 
-    private static boolean hasSlotHole(List<ExternalSetting<?>> line) {
-        for (ExternalSetting<?> setting : line) {
-            if (SlotValue.isSlotType(setting.type())) {
-                return true;
-            }
+    // Height of a setting's hole: taller for an item slot value block (Block, Item), Logic's pointy hole, and as tall
+    // as a taller value block in it (a Calculation) plus its shading.
+    static int holeHeight(Program block, ExternalSetting<?> setting) {
+        if (SlotValue.isSlotType(setting.type())) {
+            return HOLE_H + SLOT_EXTRA_H;
         }
-        return false;
+        int min = pointy(setting.type()) ? LOGIC_HOLE_H : HOLE_H;
+        ValueBlock<?> value = block.input(setting.key());
+        return value != null ? Math.max(min, valueHeight(value) + 2) : min;
     }
 
-    static int linesSpan(List<List<ExternalSetting<?>>> lines) {
+    // Logic values and their holes have the pointy shape.
+    static boolean pointy(ValueType<?> type) {
+        return type == ValueType.BOOLEAN;
+    }
+
+    static int linesSpan(Program block, List<List<ExternalSetting<?>>> lines) {
         int h = 0;
         for (List<ExternalSetting<?>> line : lines) {
-            h += lineHeight(line);
+            h += lineHeight(block, line);
         }
         return h;
+    }
+
+    // Where an inline value block's hole starts (Calculation, comparisons, Not), from the block's left:
+    // [prefix] [hole 0] symbol [hole 1]
+    static int calcHoleX(InlineValue<?> calc, int index) {
+        int x = padLeft(calc);
+        if (calc.prefixKey() != null) {
+            x += prefixWidth(calc) + CALC_GAP;
+        }
+        if (index == 0) {
+            return x;
+        }
+        return x + slotWidth(calc, calc.externalSettings().get(0)) + CALC_GAP + operatorWidth(calc) + CALC_GAP;
+    }
+
+    // Where the symbol between the two holes is drawn, from the block's left.
+    static int calcOperatorX(InlineValue<?> calc) {
+        return calcHoleX(calc, 0) + slotWidth(calc, calc.externalSettings().get(0)) + CALC_GAP;
+    }
+
+    static int padLeft(InlineValue<?> calc) {
+        return pointy(calc.valueType()) ? POINTY_PAD_LEFT : CALC_PAD_LEFT;
+    }
+
+    // An inline value block's hole is centred on the block.
+    static int calcHoleY(InlineValue<?> calc, ExternalSetting<?> setting) {
+        return (valueHeight(calc) - holeHeight(calc, setting)) / 2;
+    }
+
+    static int operatorWidth(InlineValue<?> calc) {
+        return Minecraft.getInstance().font.width(calc.symbol());
+    }
+
+    // Not: the word "not" in a pointy block whose point fits the notch of the Logic block placed after it.
+    static final int NOT_TEXT_RIGHT = 9;
+    // how far the pointy shape's point sticks out past its body (and its notch goes in)
+    static final int POINT_DEPTH = 5;
+
+    static int notOwnWidth(NotValue not) {
+        return POINTY_PAD_LEFT + prefixWidth(not) + NOT_TEXT_RIGHT;
+    }
+
+    // Where the Logic block after Not starts, from Not's left (its left edge on Not's body's right edge).
+    static int notChildX(NotValue not) {
+        return notOwnWidth(not) - POINT_DEPTH;
+    }
+
+    static int prefixWidth(InlineValue<?> calc) {
+        return calc.prefixKey() == null ? 0 : Minecraft.getInstance().font.width(Component.translatable(calc.prefixKey()));
     }
 
     // Where the holes on an output's bar start, from the block's left.
@@ -246,7 +360,8 @@ final class EditorLayout {
             return SLOT_VALUE_W; // the item slot value blocks have one size
         }
         ValueBlock<?> value = block.input(setting.key());
-        return value != null ? Math.max(HOLE_W, valueWidth(value)) : HOLE_W;
+        // a value block's hole is exactly as wide as it (the outlines overlap); an empty one has a set width
+        return value != null ? valueWidth(value) : pointy(setting.type()) ? LOGIC_VALUE_MIN_W : HOLE_W;
     }
 
     // The width of a whole line of holes.
@@ -266,12 +381,27 @@ final class EditorLayout {
     // Height of the external lines (0 when no setting is external).
     static int linesHeight(Program block) {
         List<List<ExternalSetting<?>>> lines = block.externalLines();
-        return lines.isEmpty() ? 0 : linesSpan(lines) + LINES_BOTTOM;
+        return lines.isEmpty() ? 0 : linesSpan(block, lines) + LINES_BOTTOM;
     }
 
     // The title row plus the external lines: where the body (or the first output) starts.
     static int headerHeight(Program block) {
-        return ROW_H + linesHeight(block);
+        return titleless(block) ? answerHeight(block, 0) : ROW_H + linesHeight(block);
+    }
+
+    // Condition has no title row: its first output's bar (If [hole]) is its top row, drawn on the header piece.
+    static boolean titleless(Program block) {
+        return block instanceof IfCondition;
+    }
+
+    // Height of an output's own bar: 0 for the first output of a block without a title row (its bar is the header).
+    static int barHeight(Program block, int branch) {
+        return titleless(block) && branch == 0 ? 0 : answerHeight(block, branch);
+    }
+
+    // Top of the holes of an output's bar, for a block at y whose bar starts at barY.
+    static int barLinesTop(Program block, int branch, int y, int barY) {
+        return (titleless(block) && branch == 0 ? y : barY) + BAR_LINE_TOP;
     }
 
     // A line shows the name of its first setting.
@@ -298,11 +428,56 @@ final class EditorLayout {
         if (value instanceof SlotValue) {
             return SLOT_VALUE_W;
         }
-        return Math.max(VALUE_MIN_W, Minecraft.getInstance().font.width(BlockPainter.valueText(value)) + VALUE_TEXT_X * 2 + 2);
+        if (value instanceof NotValue not) {
+            ValueBlock<?> child = not.input(NotValue.INPUT.key());
+            return child == null ? notOwnWidth(not) : notChildX(not) + valueWidth(child);
+        }
+        if (value instanceof InlineValue<?> calc) {
+            List<ExternalSetting<?>> holes = calc.externalSettings();
+            int last = holes.size() - 1;
+            return calcHoleX(calc, last) + slotWidth(calc, holes.get(last)) + (pointy(calc.valueType()) ? POINTY_PAD_RIGHT : CALC_PAD_RIGHT);
+        }
+        // the icon (if any), then the text
+        BlockEditor.ValueIcon icon = BlockPainter.valueIcon(value);
+        int content = Minecraft.getInstance().font.width(BlockPainter.valueText(value));
+        if (icon != null) {
+            content += icon.width() + VALUE_ICON_GAP;
+        }
+        int textX = valueTextX(value);
+        if (pointy(value.valueType())) {
+            return Math.max(LOGIC_VALUE_MIN_W, content + textX + VALUE_TEXT_X + 2);
+        }
+        // as wide as the text needs: the same gap after the text as before it (the right bump is 3 px wider)
+        return content + textX + VALUE_TEXT_X + 3;
+    }
+
+    // Where a value block's text starts, from its left.
+    static int valueTextX(ValueBlock<?> value) {
+        return value instanceof DataValue ? DATA_VALUE_TEXT_X : VALUE_TEXT_X;
     }
 
     static int valueHeight(ValueBlock<?> value) {
-        return value instanceof SlotValue ? SLOT_VALUE_H : VALUE_H;
+        if (value instanceof SlotValue) {
+            return SLOT_VALUE_H;
+        }
+        if (value instanceof NotValue not) {
+            ValueBlock<?> child = not.input(NotValue.INPUT.key());
+            return child == null ? LOGIC_VALUE_H : valueHeight(child);
+        }
+        if (value instanceof InlineValue<?> calc) {
+            // grows with what is in its holes (another Calculation is taller)
+            int h = 0;
+            for (ExternalSetting<?> setting : calc.externalSettings()) {
+                h = Math.max(h, holeHeight(calc, setting));
+            }
+            return h + CALC_PAD_Y * 2;
+        }
+        return pointy(value.valueType()) ? LOGIC_VALUE_H : VALUE_H;
+    }
+
+    // Where a value block's text is, from its top: on its middle.
+    static int valueTextY(ValueBlock<?> value) {
+        return (valueHeight(value) - 8) / 2;
     }
 
     static int height(Program block) {
@@ -313,7 +488,7 @@ final class EditorLayout {
             // the footer gets the same gap as the answer bars, to clear the bump of the block above
             int h = headerHeight(block) + ANSWER_GAP + FOOTER_H;
             for (int branch = 0; branch < block.branchCount(); branch++) {
-                h += answerTop(branch) + answerHeight(block, branch) + bodyHeight(block.branch(branch));
+                h += answerTop(branch) + barHeight(block, branch) + bodyHeight(block.branch(branch));
             }
             return h;
         }

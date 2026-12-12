@@ -23,6 +23,11 @@ import net.to0pa.npc_assembler.api.NpcProgram;
 import net.to0pa.npc_assembler.api.Program;
 import net.to0pa.npc_assembler.api.ValueBlock;
 import net.to0pa.npc_assembler.impl.block.SlotValue;
+import net.to0pa.npc_assembler.impl.block.IfCondition;
+import net.to0pa.npc_assembler.impl.block.InlineValue;
+import net.to0pa.npc_assembler.impl.block.BlockKinds;
+import net.to0pa.npc_assembler.impl.block.NotValue;
+import net.to0pa.npc_assembler.api.ValueType;
 import net.to0pa.npc_assembler.client.api.BlockEditors;
 import net.to0pa.npc_assembler.client.api.EditorSkinScreen;
 import net.to0pa.npc_assembler.client.impl.ClientPacketDistributor;
@@ -93,6 +98,8 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     private double zoomCanvasY;
     private long zoomTime;
     private Inspector inspector;
+    // between a value block and its popup
+    private static final int POPUP_GAP = 6;
     private int paletteScroll;
     private double paletteTarget;
     private double paletteShown;
@@ -211,6 +218,29 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         removeWidget(widget);
     }
 
+    // A value block whose value type changed while in a hole (Check entity data value's "Returns") no longer fits
+    // there: it pops out, loose just under the hole, like a value replaced by a drop. Part of the same undo step.
+    private void unsnapMismatched() {
+        EditorLayout fresh = EditorLayout.of(program);
+        boolean moved = false;
+        for (EditorLayout.BlockNode node : fresh.blocks) {
+            EditorLayout.HoleNode hole = node.hole();
+            if (hole == null || !(node.block() instanceof ValueBlock<?> value) || hole.accepts(value)
+                    || hole.owner().input(hole.setting().key()) != value) {
+                continue;
+            }
+            hole.owner().setInput(hole.setting().key(), null);
+            program.loose.add(new NpcProgram.LooseStack(hole.x() + 6, hole.y() + hole.h() + 6, new ArrayList<>(List.of(value))));
+            moved = true;
+        }
+        if (moved) {
+            layout = EditorLayout.of(program);
+            if (inspector != null) {
+                rebuildInspector(); // a popup follows its block; the owner's locked field unlocks
+            }
+        }
+    }
+
     void markDirty() {
         dirty = true;
         lastEdited = null;
@@ -220,6 +250,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     // After a settings change: typing in one field is one undo step, moving to another starts a new one.
     void markEdited() {
         dirty = true;
+        unsnapMismatched();
         String now = program.toJson();
         if (now.equals(shadow)) {
             return;
@@ -281,6 +312,16 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     private static final int BLOCK_MENU_ANIMATION_MS = 140;
     // The block under a right press: its menu opens on release, unless the mouse moved (then it pans)
     private EditorLayout.BlockNode menuPressNode;
+    // a right click on the empty canvas: its menu (Clean canvas) opens on release
+    private boolean menuPressCanvas;
+    // Clean canvas: the stacks flying into the trash (canvas position of their top-left), since cleanStart
+    private record Flying(List<Program> blocks, int x, int y) {
+    }
+    private final List<Flying> cleaning = new ArrayList<>();
+    private long cleanStart;
+    private static final int CLEAN_MS = 450;
+    // each next stack leaves this much later
+    private static final int CLEAN_STAGGER_MS = 50;
     // Where the right-clicked block was grabbed, so a copy hangs from the mouse at the same spot
     private double menuGrabX;
     private double menuGrabY;
@@ -416,8 +457,10 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         layout = EditorLayout.of(program);
         // drop target is found on the normal layout. The drawing opens room for the dragged stack there
         Optional<EditorLayout.DropTarget> dropTarget = findTarget(mouseX, mouseY);
-        Optional<EditorLayout.HoleNode> holeTarget = findHole(mouseX, mouseY);
-        EditorLayout view = dropTarget.isPresent() ? EditorLayout.withGap(program, dropTarget.get(), EditorLayout.stackHeight(dragStack)) : layout;
+        Optional<ValueSnap> holeTarget = findHole(mouseX, mouseY);
+        // a stack snapping onto the top of a loose stack opens no gap: the loose stack moves up when it is dropped
+        EditorLayout view = dropTarget.isPresent() && dropTarget.get().above() == null
+                ? EditorLayout.withGap(program, dropTarget.get(), EditorLayout.stackHeight(dragStack)) : layout;
 
         // canvas, pushed back in depth so the settings panel and widgets always cover it
         graphics.pose().pushPose();
@@ -463,10 +506,40 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             graphics.flush();
         }
         if (holeTarget.isPresent()) {
-            BlockPainter.drawHole(graphics, holeTarget.get().owner(), holeTarget.get().x(), holeTarget.get().y(),
-                    holeTarget.get().w(), holeTarget.get().h(), true);
+            ValueSnap snap = holeTarget.get();
+            if (snap.wrap() != null) {
+                // Not about to go in front of this Logic block: the white outline on the Logic block's left side only
+                EditorLayout.BlockNode node = snap.wrap();
+                drawOutlinePart(graphics, node.block(), node.x(), node.y(),
+                        node.x() - 2, node.y() - 2, node.x() + EditorLayout.POINT_DEPTH + 3, node.y() + node.h() + 2);
+            } else if (snap.fits() && snap.hole().owner() instanceof NotValue not) {
+                // a Logic block about to go after Not: the white outline on Not's point only
+                EditorLayout.HoleNode hole = snap.hole();
+                int notX = hole.x() - EditorLayout.notChildX(not);
+                drawOutlinePart(graphics, not, notX, hole.y() + 1,
+                        hole.x() - 1, hole.y() - 1, hole.x() + EditorLayout.POINT_DEPTH + 2, hole.y() + hole.h() + 1);
+            } else {
+                EditorLayout.HoleNode hole = snap.hole();
+                ValueBlock<?> inHole = hole.owner().input(hole.setting().key());
+                if (inHole != null && snap.fits()) {
+                    // the value in the hole is about to be replaced: white outline around it
+                    BlockPainter.drawBlock(graphics, font, inHole, hole.x(), hole.y() + 1, program, true);
+                } else {
+                    // white: it fits; red: it doesn't (the tooltip tells what the hole takes)
+                    BlockPainter.drawHole(graphics, hole.owner(), hole.setting().type(), hole.x(), hole.y(), hole.w(), hole.h(),
+                            snap.fits(), !snap.fits());
+                }
+            }
+            graphics.flush();
         }
-        if (dropTarget.isPresent()) {
+        if (dropTarget.isPresent() && dropTarget.get().above() != null) {
+            // joining the top of a loose stack: the white outline along the top edge of its first block
+            EditorLayout.DropTarget target = dropTarget.get();
+            Program first = target.list().get(0);
+            int tx = target.x();
+            int ty = target.y();
+            drawOutlinePart(graphics, first, tx, ty, tx - 2, ty - 2, tx + EditorLayout.width(first) + 2, ty + 4);
+        } else if (dropTarget.isPresent()) {
             int tx = dropTarget.get().x();
             int ty = dropTarget.get().y();
             GuiUtil.sliced(graphics, BlockPainter.DROP_LINE, tx, ty - 1, EditorLayout.BLOCK_W, 3);
@@ -477,6 +550,13 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         graphics.flush();
         graphics.pose().popPose();
 
+        if (holeTarget.isPresent() && !holeTarget.get().fits()) {
+            showTooltip(ItemStack.EMPTY, Component.translatable("npc_assembler.editor.hole_takes",
+                    holeTarget.get().hole().setting().type().displayName()));
+        }
+        if (opening >= 1.0F) {
+            queueHoleTooltip(mouseX, mouseY);
+        }
         drawTrash(graphics, mouseX, mouseY);
 
         if (opening < 1.0F) {
@@ -564,6 +644,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             graphics.pose().popPose();
         }
 
+        drawCleaning(graphics);
         if (dragStack != null) {
             graphics.flush();
             graphics.pose().pushPose();
@@ -574,8 +655,11 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             graphics.pose().scale(shrink, shrink, 1);
             graphics.pose().translate(-dragOffX, -dragOffY, 0);
             graphics.pose().scale(zoom, zoom, 1);
+            // the canvas spot under the dragged block's top-left corner, for the pattern seen through its holes
+            BlockPainter.setPatternOrigin(Mth.floor(cx(mouseX - dragOffX * shrink)), Mth.floor(cy(mouseY - dragOffY * shrink)));
             BlockPainter.drawStack(graphics, font, dragStack, 0, 0, program);
             graphics.flush();
+            BlockPainter.setPatternOrigin(0, 0);
             graphics.pose().popPose();
         }
         if (popup == null) {
@@ -674,6 +758,21 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             graphics.fill(lineX, y + 4, PALETTE_W - 8, y + 5, theme.sidebarText);
             y += PALETTE_CATEGORY_H;
             for (BlockKind kind : shownKinds(section)) {
+                Program preview = preview(kind);
+                if (preview != null) {
+                    // drawn like on the canvas, holes included (Condition with its first output only)
+                    // scaled down when wider than the palette (e.g. Compare items)
+                    float scale = previewScale(preview);
+                    graphics.pose().pushPose();
+                    graphics.pose().translate(8, y, 0);
+                    graphics.pose().scale(scale, scale, 1);
+                    BlockPainter.drawPreview(graphics, font, preview, 0, 0, PALETTE_W - 16);
+                    graphics.flush();
+                    graphics.pose().popPose();
+                    graphics.flush();
+                    y += entryStep(kind);
+                    continue;
+                }
                 if (isSlotKind(kind)) {
                     // value blocks with an item slot keep their size, the name on their right
                     GuiUtil.slicedShadowed(graphics, BlockPainter.skin(kind), 8, y, EditorLayout.SLOT_VALUE_W, EditorLayout.SLOT_VALUE_H);
@@ -685,8 +784,11 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
                 if (isValueKind(kind)) {
                     // value blocks are thinner and have no bump: centred in the row
                     int top = y;
-                    GuiUtil.slicedShadowed(graphics, BlockPainter.skin(kind), 8, top, PALETTE_W - 16, EditorLayout.VALUE_H);
-                    drawPaletteName(graphics, theme, kind, top + EditorLayout.VALUE_TEXT_Y, PALETTE_NAME_X + 2, PALETTE_NAME_W - 8);
+                    int entryH = valueEntryH(kind);
+                    GuiUtil.slicedShadowed(graphics, BlockPainter.skin(kind), 8, top, PALETTE_W - 16, entryH);
+                    // (Check entity data value: after the coloured strip on its left)
+                    int inset = kind == BlockKinds.DATA_VALUE ? EditorLayout.DATA_VALUE_TEXT_X - EditorLayout.VALUE_TEXT_X : 0;
+                    drawPaletteName(graphics, theme, kind, top + (entryH - 8) / 2, PALETTE_NAME_X + 2 + inset, PALETTE_NAME_W - 8 - inset);
                     y += entryStep(kind);
                     continue;
                 }
@@ -729,11 +831,11 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         long now = System.nanoTime();
         float seconds = trashFrame == 0 ? 0 : (float) Math.min(0.1, (now - trashFrame) / 1.0E9);
         trashFrame = now;
-        trashShown = easeTo(trashShown, dragStack != null ? 1.0F : 0.0F, seconds, 14);
+        trashShown = easeTo(trashShown, dragStack != null || !cleaning.isEmpty() ? 1.0F : 0.0F, seconds, 14);
         if (dragStack != null && mouseX >= PALETTE_W) {
             dragLeftPalette = true;
         }
-        trashOpen = easeTo(trashOpen, overTrash(mouseX, mouseY) ? 1.0F : 0.0F, seconds, 18);
+        trashOpen = easeTo(trashOpen, overTrash(mouseX, mouseY) || !cleaning.isEmpty() ? 1.0F : 0.0F, seconds, 18);
         paletteOpen = easeTo(paletteOpen, overPaletteBin(mouseX) ? 1.0F : 0.0F, seconds, 18);
         if (trashShown <= 0.0F) {
             return;
@@ -800,6 +902,16 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     }
 
 
+    // A block at canvas (x, y) drawn with its white (selected) outline, but only inside the canvas rectangle
+    // (x0, y0)-(x1, y1): the part of the outline where a block is about to connect.
+    private void drawOutlinePart(GuiGraphics graphics, Program block, int x, int y, int x0, int y0, int x1, int y1) {
+        graphics.flush();
+        graphics.enableScissor(sx(x0), sy(y0), sx(x1), sy(y1)); // the scissor is in screen coordinates
+        BlockPainter.drawBlock(graphics, font, block, x, y, program, true);
+        graphics.flush();
+        graphics.disableScissor();
+    }
+
     private int sx(int canvasX) {
         return (int) Math.round(PALETTE_W + panX + canvasX * zoom);
     }
@@ -848,7 +960,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             double gui = minecraft.getWindow().getGuiScale();
             panX = Math.round(panX * gui) / gui;
             panY = Math.round(panY * gui) / gui;
-            if (inspector != null && !docked()) {
+            if (inspector != null && !docked(inspector)) {
                 rebuildInspector();
             }
         }
@@ -970,6 +1082,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
                     break;
                 }
             }
+            menuPressCanvas = menuPressNode == null && !layout.hatContains(x, y);
         }
         if (button == 0) {
             for (int i = layout.blocks.size() - 1; i >= 0; i--) {
@@ -1057,14 +1170,16 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
                 menuGrabY = pressY - sy(node.y());
                 openBlockMenu(node.block(), node.block().kind(), mouseX, mouseY);
                 menuBlock = node.block();
+            } else if (menuPressCanvas) {
+                openBlockMenu(null, null, mouseX, mouseY); // the canvas's menu: Clean canvas
             } else if (pressedAnswer != null) {
                 openInspector(pressedAnswer.block());
             } else if (pressedNode != null) {
                 openInspector(pressedNode.block());
             } else if (pressedHat) {
                 openInspector(Inspector.BASE);
-            } else if (panning && docked()) {
-                closeInspector(); // a click on the empty canvas deselects
+            } else if (panning && (docked() || (inspector != null && inspector.popup))) {
+                closeInspector(); // a click on the empty canvas deselects (and closes a value block's popup)
             }
         }
         resetPress();
@@ -1073,6 +1188,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
 
     private void resetPress() {
         menuPressNode = null;
+        menuPressCanvas = false;
         pressedNode = null;
         pressedAnswer = null;
         pressedHat = false;
@@ -1233,7 +1349,8 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         for (PaletteSection section : paletteSections()) {
             y += PALETTE_CATEGORY_MARGIN + PALETTE_CATEGORY_H;
             for (BlockKind kind : shownKinds(section)) {
-                int entryH = isSlotKind(kind) ? EditorLayout.SLOT_VALUE_H : isValueKind(kind) ? EditorLayout.VALUE_H : PALETTE_ENTRY_H;
+                int entryH = preview(kind) != null ? previewEntryH(preview(kind))
+                        : isSlotKind(kind) ? EditorLayout.SLOT_VALUE_H : isValueKind(kind) ? valueEntryH(kind) : PALETTE_ENTRY_H;
                 if (mouseX >= 8 && mouseX < PALETTE_W - 8 && mouseY >= y && mouseY < y + entryH) {
                     return Optional.of(new PaletteHit(kind, y));
                 }
@@ -1304,10 +1421,21 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         }
         markDirty();
         layout = EditorLayout.of(program);
-        Optional<EditorLayout.HoleNode> hole = findHole(mouseX, mouseY, stack);
+        Optional<ValueSnap> snap = findHole(mouseX, mouseY, stack).filter(ValueSnap::fits);
         Optional<EditorLayout.DropTarget> target = findTarget(mouseX, mouseY, stack);
-        if (hole.isPresent()) {
-            hole.get().owner().setInput(hole.get().setting().key(), (ValueBlock<?>) stack.get(0));
+        if (snap.isPresent()) {
+            ValueBlock<?> value = (ValueBlock<?>) stack.get(0);
+            if (snap.get().wrap() != null) {
+                wrapInNot((NotValue) value, snap.get().wrap());
+            } else {
+                EditorLayout.HoleNode hole = snap.get().hole();
+                ValueBlock<?> replaced = hole.owner().input(hole.setting().key());
+                hole.owner().setInput(hole.setting().key(), value);
+                if (replaced != null) {
+                    // the value that was in the hole pops out, loose just under it
+                    program.loose.add(new NpcProgram.LooseStack(hole.x() + 6, hole.y() + hole.h() + 6, new ArrayList<>(List.of(replaced))));
+                }
+            }
             minecraft.getSoundManager().play(SimpleSoundInstance.forUI(
                     NpcAssemblerContent.SOUND_SNAP.get(), 1.0F, 0.8F));
             if (inspector != null) {
@@ -1315,6 +1443,11 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             }
         } else if (target.isPresent()) {
             target.get().list().addAll(target.get().index(), stack);
+            if (target.get().above() != null) {
+                // snapped by its bottom onto a loose stack: that stack's blocks stay where they were
+                target.get().above().x = target.get().x();
+                target.get().above().y -= EditorLayout.stackHeight(stack);
+            }
             // click when the block snaps into place (sound npc_assembler:editor.snap, see sounds.json)
             minecraft.getSoundManager().play(SimpleSoundInstance.forUI(
                     NpcAssemblerContent.SOUND_SNAP.get(), 1.0F, 0.8F));
@@ -1341,12 +1474,14 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         boolean endsWithCap = !stack.isEmpty() && stack.get(stack.size() - 1).isCap();
         EditorLayout.DropTarget best = null;
         double bestDistance = SNAP_DISTANCE * SNAP_DISTANCE;
+        int stackH = EditorLayout.stackHeight(stack);
         for (EditorLayout.DropTarget target : layout.targets) {
             if (endsWithCap && target.index() < target.list().size()) {
                 continue;
             }
             double dx = topX - target.x();
-            double dy = topY - target.y();
+            // on top of a loose stack: the dragged stack's bottom meets the loose stack's top
+            double dy = target.above() != null ? topY + stackH - target.y() : topY - target.y();
             double distance = dx * dx + dy * dy;
             if (distance < bestDistance) {
                 bestDistance = distance;
@@ -1357,14 +1492,15 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     }
 
     private void openInspector(Object target) {
-        if (inspector != null && inspector.target == target && docked()) {
+        if (inspector != null && inspector.target == target && docked(inspector)) {
             return;
         }
         closeInspector();
         pushUndo();
         inspector = new Inspector(this, target);
         placeInspector();
-        if (inspector != null && docked()) {
+        // the panel (and a value block's popup) grows out of the block
+        if (inspector != null && (docked(inspector) || inspector.popup)) {
             Optional<int[]> r = blockRect(inspector.target);
             if (r.isPresent()) {
                 inspector.startOpening(r.get()[0], r.get()[1], r.get()[2], r.get()[3]);
@@ -1374,8 +1510,13 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
 
     void closeInspector() {
         if (inspector != null) {
-            if (docked()) {
+            if (docked(inspector)) {
                 inspector.startClosing();
+                leaving.add(inspector);
+            } else if (inspector.popup && blockRect(inspector.target).isPresent()) {
+                // a value block's popup shrinks back into its block, like it came out of it
+                int[] r = blockRect(inspector.target).get();
+                inspector.startShrinking(r[0], r[1], r[2], r[3]);
                 leaving.add(inspector);
             } else {
                 inspector.remove();
@@ -1386,6 +1527,11 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
 
     private static boolean docked() {
         return Theme.get().panelDocked != 0;
+    }
+
+    // A value block's popup always floats above its block, whatever the theme says.
+    private static boolean docked(Inspector panel) {
+        return docked() && !panel.popup;
     }
 
     private Optional<int[]> blockRect(Object target) {
@@ -1410,7 +1556,7 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
     }
 
     private void placeInspector() {
-        if (docked()) {
+        if (docked(inspector)) {
             if (blockRect(inspector.target).isEmpty()) {
                 inspector = null;
                 return;
@@ -1441,11 +1587,16 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             by = sy(node.y());
         }
         int blockW = Math.round((inspector.target instanceof Program pb ? EditorLayout.width(pb) : EditorLayout.BLOCK_W) * zoom);
-        int x = bx + blockW + 10;
-        if (x + Inspector.WIDTH > width - 4) {
-            x = bx - Inspector.WIDTH - 10;
+        int panelW = inspector.width();
+        if (inspector.popup) {
+            placePopup(bx, by, blockW);
+            return;
         }
-        x = Mth.clamp(x, PALETTE_W + 4, width - Inspector.WIDTH - 4);
+        int x = bx + blockW + 10;
+        if (x + panelW > width - 4) {
+            x = bx - panelW - 10;
+        }
+        x = Mth.clamp(x, PALETTE_W + 4, width - panelW - 4);
         int y = Math.max(TOP_H + 4, by);
         inspector.build(x, y);
         int maxY = height - STATUS_H - 4 - inspector.height();
@@ -1453,6 +1604,26 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             inspector.remove();
             inspector.build(x, Math.max(TOP_H + 4, maxY));
         }
+    }
+
+    // A value block's popup: centred above the block, or below it when there is no room above.
+    private void placePopup(int bx, int by, int blockW) {
+        // measured first: as wide as its text needs, and its height decides where it goes
+        inspector.build(0, 0);
+        inspector.remove();
+        if (inspector.fitPopupWidth(width - PALETTE_W - 8)) {
+            inspector.build(0, 0); // the height at the new width (labels wrap differently)
+            inspector.remove();
+        }
+        int h = inspector.height();
+        int panelW = inspector.width();
+        int x = Mth.clamp(bx + (blockW - panelW) / 2, PALETTE_W + 4, width - panelW - 4);
+        int y = by - h - POPUP_GAP;
+        if (y < TOP_H + 4) {
+            int blockH = Math.round(EditorLayout.height((Program) inspector.target) * zoom);
+            y = Math.min(by + blockH + POPUP_GAP, height - STATUS_H - 4 - h);
+        }
+        inspector.build(x, Math.max(TOP_H + 4, y));
     }
 
     @Override
@@ -1536,9 +1707,14 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
             entries.add(new Entry(Component.translatable("npc_assembler.editor.menu.copy"), "button", () -> copyBlock(block)));
         }
         blockMenuOpenedAt = Util.getMillis();
-        boolean pinned = PinnedBlocks.isPinned(kind);
-        entries.add(new Entry(Component.translatable(pinned ? "npc_assembler.editor.menu.unpin" : "npc_assembler.editor.menu.pin"),
-                "button", () -> togglePin(kind)));
+        if (kind == null) {
+            // the empty canvas
+            entries.add(new Entry(Component.translatable("npc_assembler.editor.menu.clean_canvas"), "button_danger", this::cleanCanvas));
+        } else {
+            boolean pinned = PinnedBlocks.isPinned(kind);
+            entries.add(new Entry(Component.translatable(pinned ? "npc_assembler.editor.menu.unpin" : "npc_assembler.editor.menu.pin"),
+                    "button", () -> togglePin(kind)));
+        }
         if (block != null) {
             entries.add(new Entry(Component.translatable("npc_assembler.editor.menu.delete"), "button_danger", () -> deleteBlock(block)));
         }
@@ -1565,6 +1741,62 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
                 closeBlockMenu();
                 entry.action().run();
             }));
+        }
+    }
+
+    // Clean canvas: every stack not connected to the base block flies into the trash (undoable).
+    private void cleanCanvas() {
+        if (program.loose.isEmpty()) {
+            return;
+        }
+        pushUndo();
+        closeInspector();
+        cleaning.clear();
+        for (NpcProgram.LooseStack loose : program.loose) {
+            cleaning.add(new Flying(new ArrayList<>(loose.blocks), loose.x, loose.y));
+        }
+        program.loose.clear();
+        cleanStart = Util.getMillis();
+        markDirty();
+        layout = EditorLayout.of(program);
+        setStatus(KeyIcons.translate("npc_assembler.editor.canvas_cleaned"), false);
+    }
+
+    // The stacks of Clean canvas on their way to the trash: they speed up and shrink into its opening.
+    private void drawCleaning(GuiGraphics graphics) {
+        if (cleaning.isEmpty()) {
+            return;
+        }
+        long elapsed = Util.getMillis() - cleanStart;
+        float trashCenterX = trashX() + TRASH_TEX_W * TRASH_SCALE / 2.0F;
+        float trashCenterY = trashY() + (TRASH_TOP_V + 4) * TRASH_SCALE;
+        boolean flying = false;
+        graphics.flush();
+        graphics.enableScissor(PALETTE_W, TOP_H, width, height - STATUS_H);
+        for (int i = 0; i < cleaning.size(); i++) {
+            Flying stack = cleaning.get(i);
+            float t = Mth.clamp((elapsed - i * CLEAN_STAGGER_MS) / (float) CLEAN_MS, 0.0F, 1.0F);
+            if (t >= 1.0F) {
+                continue;
+            }
+            flying = true;
+            float eased = t * t; // ease in: leaves gently, then dives in
+            float startX = sx(stack.x());
+            float startY = sy(stack.y());
+            float scale = zoom * (1.0F - 0.9F * eased);
+            graphics.pose().pushPose();
+            graphics.pose().translate(startX + (trashCenterX - startX) * eased, startY + (trashCenterY - startY) * eased, 200);
+            graphics.pose().scale(scale, scale, 1);
+            BlockPainter.setPatternOrigin(stack.x(), stack.y());
+            BlockPainter.drawStack(graphics, font, stack.blocks(), 0, 0, program);
+            BlockPainter.setPatternOrigin(0, 0);
+            graphics.flush();
+            graphics.pose().popPose();
+        }
+        graphics.disableScissor();
+        if (!flying) {
+            cleaning.clear();
+            minecraft.getSoundManager().play(SimpleSoundInstance.forUI(NpcAssemblerContent.SOUND_SNAP.get(), 1.0F, 0.6F));
         }
     }
 
@@ -1602,6 +1834,34 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         return VALUE_KINDS.computeIfAbsent(kind, type -> type.create() instanceof ValueBlock<?>);
     }
 
+    private static final Map<BlockKind, Optional<Program>> PREVIEWS = new HashMap<>();
+
+    // The block the palette draws for this type like on the canvas (Calculation, Compare, Condition), or null for a
+    // type shown as a bar with its name.
+    // A palette preview wider than the palette is drawn smaller.
+    private static float previewScale(Program preview) {
+        return preview instanceof ValueBlock<?> value ? Math.min(1.0F, (PALETTE_W - 16) / (float) EditorLayout.valueWidth(value)) : 1.0F;
+    }
+
+    private static int previewEntryH(Program preview) {
+        return Mth.ceil(BlockPainter.previewHeight(preview) * previewScale(preview));
+    }
+
+    private static Program preview(BlockKind kind) {
+        return PREVIEWS.computeIfAbsent(kind, type -> {
+            Program block = type.create();
+            return block instanceof InlineValue<?> || block instanceof IfCondition ? Optional.of(block) : Optional.empty();
+        }).orElse(null);
+    }
+
+    private static final Map<BlockKind, Integer> VALUE_ENTRY_H = new HashMap<>();
+
+    // Height of a value block in the palette: Logic's pointy texture keeps its height, the others are VALUE_H.
+    private static int valueEntryH(BlockKind kind) {
+        return VALUE_ENTRY_H.computeIfAbsent(kind, type -> type.create() instanceof ValueBlock<?> value
+                && EditorLayout.pointy(value.valueType()) ? EditorLayout.LOGIC_VALUE_H : EditorLayout.VALUE_H);
+    }
+
     private static final Map<BlockKind, Boolean> SLOT_KINDS = new HashMap<>();
 
     // True for the type of a value block with an item slot (Block, Item), which keeps its size in the palette.
@@ -1611,10 +1871,14 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
 
     // From one palette entry to the next: value blocks are thinner and only 5 px apart.
     private static int entryStep(BlockKind kind) {
+        Program preview = preview(kind);
+        if (preview != null) {
+            return previewEntryH(preview) + (preview instanceof ValueBlock<?> ? 5 : 6);
+        }
         if (isSlotKind(kind)) {
             return EditorLayout.SLOT_VALUE_H + 5;
         }
-        return isValueKind(kind) ? EditorLayout.VALUE_H + 5 : PALETTE_ENTRY_H + 6;
+        return isValueKind(kind) ? valueEntryH(kind) + 5 : PALETTE_ENTRY_H + 6;
     }
 
     private static int kindsHeight(List<BlockKind> kinds) {
@@ -1625,40 +1889,114 @@ public class EditorScreen extends Screen implements EditorSkinScreen {
         return h;
     }
 
+    // An empty hole under the mouse tells which value block it takes. Tooltips queued later (panel, buttons) win.
+    private void queueHoleTooltip(int mouseX, int mouseY) {
+        if (dragStack != null || menuOpen || !blockMenuButtons.isEmpty()
+                || mouseX < PALETTE_W || mouseY < TOP_H || mouseY >= height - STATUS_H
+                || (inspector != null && inspector.contains(mouseX, mouseY))) {
+            return;
+        }
+        double x = cx(mouseX);
+        double y = cy(mouseY);
+        for (EditorLayout.HoleNode hole : layout.holes) {
+            if (!hole.contains(x, y) || hole.owner().input(hole.setting().key()) != null || coveredAbove(hole, x, y)) {
+                continue;
+            }
+            showTooltip(ItemStack.EMPTY, Component.translatable("npc_assembler.editor.hole_takes", hole.setting().type().displayName()));
+            return;
+        }
+    }
+
+    // True when another block lies over the hole's owner at this point (e.g. a loose block dropped on top).
+    private boolean coveredAbove(EditorLayout.HoleNode hole, double x, double y) {
+        for (int i = layout.blocks.size() - 1; i >= 0; i--) {
+            EditorLayout.BlockNode node = layout.blocks.get(i);
+            if (node.block() == hole.owner()) {
+                return false;
+            }
+            if (node.contains(x, y)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isValueStack(List<Program> stack) {
         return stack != null && stack.size() == 1 && stack.get(0) instanceof ValueBlock<?>;
     }
 
-    private Optional<EditorLayout.HoleNode> findHole(double mouseX, double mouseY) {
+    // Where a dragged value block would snap: a hole (fits = it takes the value's type; a filled hole's value would be
+    // replaced), or for an empty Not, in front of a Logic block (wrap).
+    record ValueSnap(EditorLayout.HoleNode hole, EditorLayout.BlockNode wrap, boolean fits) {
+    }
+
+    private Optional<ValueSnap> findHole(double mouseX, double mouseY) {
         if (dragStack == null || mouseX < PALETTE_W || overTrash(mouseX, mouseY)) {
             return Optional.empty();
         }
         return findHole(mouseX, mouseY, dragStack);
     }
 
-    // The empty hole nearest to the dragged value block's top-left corner, that takes its type of value.
-    private Optional<EditorLayout.HoleNode> findHole(double mouseX, double mouseY, List<Program> stack) {
+    // The hole nearest to the dragged value block's top-left corner (of any type: one of another type comes out red),
+    // or the Logic block an empty Not would go in front of, whichever is nearer.
+    private Optional<ValueSnap> findHole(double mouseX, double mouseY, List<Program> stack) {
         if (!isValueStack(stack)) {
             return Optional.empty();
         }
         ValueBlock<?> value = (ValueBlock<?>) stack.get(0);
         double topX = cx(mouseX - dragOffX);
         double topY = cy(mouseY - dragOffY);
-        EditorLayout.HoleNode best = null;
+        ValueSnap best = null;
         double bestDistance = SNAP_DISTANCE * SNAP_DISTANCE;
         for (EditorLayout.HoleNode hole : layout.holes) {
-            if (!hole.accepts(value) || hole.owner() == value) {
+            if (hole.owner() == value) {
                 continue;
             }
             double dx = topX - hole.x();
             double dy = topY - (hole.y() + 1);
             double distance = dx * dx + dy * dy;
+            // a hole that fits wins over one that doesn't at the same distance
+            if (!hole.accepts(value)) {
+                distance += 1;
+            }
             if (distance < bestDistance) {
                 bestDistance = distance;
-                best = hole;
+                best = new ValueSnap(hole, null, hole.accepts(value));
+            }
+        }
+        if (value instanceof NotValue not && not.input(NotValue.INPUT.key()) == null) {
+            int offset = EditorLayout.notChildX(not);
+            for (EditorLayout.BlockNode node : layout.blocks) {
+                if (!(node.block() instanceof ValueBlock<?> logic) || logic == value || logic.valueType() != ValueType.BOOLEAN) {
+                    continue;
+                }
+                double dx = topX - (node.x() - offset);
+                double dy = topY - node.y();
+                double distance = dx * dx + dy * dy;
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = new ValueSnap(null, node, true);
+                }
             }
         }
         return Optional.ofNullable(best);
+    }
+
+    // Puts a dropped Not in front of a Logic block: Not takes the Logic block's place (its hole, or its spot on the
+    // canvas) and holds it.
+    private void wrapInNot(NotValue not, EditorLayout.BlockNode node) {
+        ValueBlock<?> logic = (ValueBlock<?>) node.block();
+        if (node.hole() != null) {
+            node.hole().owner().setInput(node.hole().setting().key(), not);
+        } else {
+            for (NpcProgram.LooseStack loose : program.loose) {
+                if (loose.blocks == node.list()) {
+                    loose.blocks.set(node.index(), not);
+                    loose.x -= EditorLayout.notChildX(not);
+                }
+            }
+        }
+        not.setInput(NotValue.INPUT.key(), logic);
     }
 
     /**

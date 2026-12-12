@@ -51,6 +51,6 @@ public final class TextValue extends ValueBlock<String> {
     }
 
     public static TextValue createDefault() {
-        return new TextValue(null, "Hello ${player}!");
+        return new TextValue(null, "text");
     }
 }

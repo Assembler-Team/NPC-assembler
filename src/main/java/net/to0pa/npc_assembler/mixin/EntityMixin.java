@@ -9,6 +9,8 @@ import net.to0pa.npc_assembler.impl.npc.NpcHolder;
 import org.jetbrains.annotations.ApiStatus;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.Optional;
 
@@ -23,5 +25,15 @@ public abstract class EntityMixin {
             return true;
         }
         return original;
+    }
+
+    // NPCs can't ride anything and nothing can ride them (players, mobs, boats, minecarts, /ride, other mods).
+    // Only the server knows which entities are NPCs; riding is synced from there.
+    @Inject(method = "startRiding(Lnet/minecraft/world/entity/Entity;Z)Z", at = @At("HEAD"), cancellable = true)
+    private void npc_assembler$noRiding(Entity vehicle, boolean force, CallbackInfoReturnable<Boolean> cir) {
+        Entity self = (Entity) (Object) this;
+        if (!self.level().isClientSide && (NpcHolder.isNpc(self) || NpcHolder.isNpc(vehicle))) {
+            cir.setReturnValue(false);
+        }
     }
 }

@@ -27,6 +27,7 @@ import net.to0pa.npc_assembler.NpcAssembler;
 import net.to0pa.npc_assembler.api.ExternalSetting;
 import net.to0pa.npc_assembler.api.NpcProgram;
 import net.to0pa.npc_assembler.api.Program;
+import net.to0pa.npc_assembler.api.ValueBlock;
 import net.to0pa.npc_assembler.client.api.BlockEditors;
 import net.to0pa.npc_assembler.client.api.BlockPanel;
 import net.to0pa.npc_assembler.client.impl.ClientParticles;
@@ -46,11 +47,18 @@ import java.util.function.*;
 public final class Inspector implements BlockPanel {
     static final Object BASE = new Object();
     static final int WIDTH = 214;
+    // a value block's settings are a single small field: its panel is a narrow popup above the block
+    static final int POPUP_WIDTH = 120;
+    // a popup grows wider (up to this) so its title, captions, choices and toggles show their whole text
+    static final int POPUP_MAX_WIDTH = 240;
     private static final int PAD = 8;
     // Room for the panel title left of the close button. Longer names scroll (EditorSkin.drawScrollingTitle).
-    private static final int TITLE_MAX_WIDTH = WIDTH - PAD * 2 - 16 - 4;
+    private static final int TITLE_MARGIN = PAD * 2 + 16 + 4;
     private static final int FIELD_H = 16;
     private static final int GAP = 4;
+    // room a choice button needs around its text, and a toggle next to its name (switch + gap)
+    private static final int CHOICE_TEXT_MARGIN = 10;
+    private static final int TOGGLE_ROOM = 28;
     private static final int ANSWER_LENGTH = 64;
     private static final int CATEGORY_MARGIN = 5;
     private static final int MENU_BUTTON_H = 24;
@@ -64,6 +72,10 @@ public final class Inspector implements BlockPanel {
     private final List<AbstractWidget> widgets = new ArrayList<>();
     private final List<Label> labels = new ArrayList<>();
     private int x;
+    final boolean popup;
+    private int width;
+    // while building a popup: the width its content needs to show all its text (see need / fitPopupWidth)
+    private int needed;
     private int y;
     private int height;
     private int cursorY;
@@ -92,7 +104,8 @@ public final class Inspector implements BlockPanel {
 
     private BaseMenu baseMenu = BaseMenu.MAIN;
 
-    private enum Motion {STILL, OPENING, CLOSING}
+    // SHRINKING: a value block's popup going back into its block, the opening played backwards
+    private enum Motion {STILL, OPENING, CLOSING, SHRINKING}
 
     private Motion motion = Motion.STILL;
     private long motionStart;
@@ -109,6 +122,36 @@ public final class Inspector implements BlockPanel {
     Inspector(EditorScreen screen, Object target) {
         this.screen = screen;
         this.target = target;
+        this.popup = isPopup(target);
+        this.width = popup ? POPUP_WIDTH : WIDTH;
+    }
+
+    // Value blocks open a small popup above themselves instead of the full settings panel.
+    static boolean isPopup(Object target) {
+        return target instanceof ValueBlock<?>;
+    }
+
+    int width() {
+        return width;
+    }
+
+    // A popup's content needs this much width to show its text (ignored for the docked panel).
+    private void need(int w) {
+        needed = Math.max(needed, w);
+    }
+
+    // After a build: widens or narrows a popup to what its content needed (POPUP_WIDTH to POPUP_MAX_WIDTH, and no
+    // wider than maxWidth). True when the width changed, so the popup must be built again.
+    boolean fitPopupWidth(int maxWidth) {
+        if (!popup) {
+            return false;
+        }
+        int fitted = Math.max(POPUP_WIDTH, Math.min(Math.min(POPUP_MAX_WIDTH, maxWidth), needed));
+        if (fitted == width) {
+            return false;
+        }
+        width = fitted;
+        return true;
     }
 
     int height() {
@@ -116,7 +159,7 @@ public final class Inspector implements BlockPanel {
     }
 
     boolean contains(double mx, double my) {
-        return mx >= x && mx < x + WIDTH && my >= y && my < y + shownHeight();
+        return mx >= x && mx < x + width && my >= y && my < y + shownHeight();
     }
 
     private int shownHeight() {
@@ -149,6 +192,7 @@ public final class Inspector implements BlockPanel {
         swatch = graphics -> {
         };
         cursorY = y + PAD;
+        needed = 0;
         foldedFrom = -1;
         pendingExternal = null;
         row = null;
@@ -161,15 +205,26 @@ public final class Inspector implements BlockPanel {
             title = Component.translatable(((Program) target).kind().translationKey());
         }
         int titleY = cursorY - 2;
-        int titleWidth = submenu ? TITLE_MAX_WIDTH - BACK_W : TITLE_MAX_WIDTH;
-        swatch = swatch.andThen(graphics -> EditorSkin.drawScrollingTitle(graphics, screen.font(), title, x + PAD, titleY,
-                titleWidth, Theme.get().panelText));
-        cursorY += EditorSkin.TITLE_HEIGHT + 1;
+        int titleWidth = submenu ? (width - TITLE_MARGIN) - BACK_W : (width - TITLE_MARGIN);
+        if (popup) {
+            // the small popup: its name in the normal font (Minecraft Seven), bold, centred on the close button
+            Component bold = title.copy().withStyle(ChatFormatting.BOLD);
+            need(screen.font().width(bold) + TITLE_MARGIN);
+            int textY = y + PAD + 1;
+            swatch = swatch.andThen(graphics -> EditorSkin.drawScrolling(graphics, x + PAD, textY - 1, titleWidth, 10,
+                    screen.font().width(bold), offset -> graphics.drawString(screen.font(), bold, x + PAD - offset, textY,
+                            Theme.get().panelText, false)));
+            cursorY += 13;
+        } else {
+            swatch = swatch.andThen(graphics -> EditorSkin.drawScrollingTitle(graphics, screen.font(), title, x + PAD, titleY,
+                    titleWidth, Theme.get().panelText));
+            cursorY += EditorSkin.TITLE_HEIGHT + 1;
+        }
         if (submenu) {
-            add(new EditorSkin.IconButton("left", x + WIDTH - PAD - 16 - BACK_W, y + PAD - 3, 16,
+            add(new EditorSkin.IconButton("left", x + width - PAD - 16 - BACK_W, y + PAD - 3, 16,
                     Component.translatable("npc_assembler.editor.settings_back"), value -> showBaseMenu(BaseMenu.MAIN)));
         }
-        add(new EditorSkin.IconButton("close", x + WIDTH - PAD - 16, y + PAD - 3, 16,
+        add(new EditorSkin.IconButton("close", x + width - PAD - 16, y + PAD - 3, 16,
                 Component.translatable("npc_assembler.editor.close_panel"), value -> screen.closeInspector()));
         cursorY += 4;
         contentTop = cursorY;
@@ -211,6 +266,17 @@ public final class Inspector implements BlockPanel {
         motionStart = Util.getMillis();
     }
 
+    // The popup shrinks back into the block at (bx, by, bw, bh): the opening animation, reversed.
+    void startShrinking(int bx, int by, int bw, int bh) {
+        detach();
+        fromW = Math.min(bw, 24);
+        fromH = Math.min(bh, 12);
+        fromX = bx + (bw - fromW) / 2;
+        fromY = by + (bh - fromH) / 2;
+        motion = Motion.SHRINKING;
+        motionStart = Util.getMillis();
+    }
+
     void startClosing() {
         detach();
         motion = Motion.CLOSING;
@@ -222,7 +288,8 @@ public final class Inspector implements BlockPanel {
     }
 
     boolean closed() {
-        return motion == Motion.CLOSING && progress(Theme.get().panelCloseMs) >= 1.0F;
+        return motion == Motion.CLOSING && progress(Theme.get().panelCloseMs) >= 1.0F
+                || motion == Motion.SHRINKING && progress(Theme.get().panelOpenMs) >= 1.0F;
     }
 
     private float progress(int duration) {
@@ -231,13 +298,16 @@ public final class Inspector implements BlockPanel {
 
     void render(GuiGraphics graphics, Font font, int screenW, int mouseX, int mouseY, float partialTick) {
         Theme theme = Theme.get();
-        if (motion == Motion.OPENING) {
+        if (motion == Motion.OPENING || motion == Motion.SHRINKING) {
             float phase = progress(theme.panelOpenMs);
+            if (motion == Motion.SHRINKING) {
+                phase = 1.0F - phase; // the same path, backwards
+            }
             // ease out (quint): leaves the block quickly, settles softly
             float eased = 1.0F - (float) Math.pow(1.0F - phase, 5);
             int rx = Math.round(fromX + (x - fromX) * eased);
             int ry = Math.round(fromY + (y - fromY) * eased);
-            int rw = Math.round(fromW + (WIDTH - fromW) * eased);
+            int rw = Math.round(fromW + (width - fromW) * eased);
             int rh = Math.round(fromH + (shownHeight() - fromH) * eased);
             GuiUtil.slicedShadowed(graphics, EditorSkin.PANEL, rx, ry, rw, rh);
             graphics.flush();
@@ -245,7 +315,7 @@ public final class Inspector implements BlockPanel {
             graphics.enableScissor(rx + 1, ry + 1, rx + rw - 1, ry + rh - 1);
             drawContent(graphics, font, rx - x, ry - y - (int) scroll, ry, ry + rh, mouseX, mouseY, partialTick);
             graphics.disableScissor();
-            if (phase >= 1.0F) {
+            if (motion == Motion.OPENING && phase >= 1.0F) {
                 motion = Motion.STILL;
             }
             return;
@@ -258,16 +328,16 @@ public final class Inspector implements BlockPanel {
         }
         animateScroll();
         int shown = shownHeight();
-        GuiUtil.slicedShadowed(graphics, EditorSkin.PANEL, x + dx, y, WIDTH, shown);
+        GuiUtil.slicedShadowed(graphics, EditorSkin.PANEL, x + dx, y, width, shown);
         graphics.flush();
-        graphics.enableScissor(x + dx + 1, y + 1, x + dx + WIDTH - 1, y + shown - 1);
+        graphics.enableScissor(x + dx + 1, y + 1, x + dx + width - 1, y + shown - 1);
         drawContent(graphics, font, dx, -(int) scroll, y, y + shown, mouseX, mouseY, partialTick);
         graphics.disableScissor();
         if (height > shown) {
             // scroll bar: where the visible part sits in the whole panel
             int barH = Math.max(12, shown * (shown - 4) / height);
             int barY = y + 2 + (int) ((shown - 4 - barH) * scroll / (height - shown));
-            int barX = x + dx + WIDTH - 5;
+            int barX = x + dx + width - 5;
             graphics.fill(barX, barY, barX + 2, barY + barH, (theme.panelText & 0xFFFFFF) | 0xC0000000);
         }
     }
@@ -318,7 +388,7 @@ public final class Inspector implements BlockPanel {
 
         category("npc_assembler.editor.category.remove");
         // two clicks, so it is not removed by accident
-        Button remove = new EditorSkin.SkinnedButton("button_danger", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.remove_npc"), text -> {
+        Button remove = new EditorSkin.SkinnedButton("button_danger", x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.remove_npc"), text -> {
             if (removeArmed) {
                 screen.removeNpc();
             } else {
@@ -332,7 +402,7 @@ public final class Inspector implements BlockPanel {
     }
 
     private void menuButton(String icon, String key, String hintKey, BaseMenu menu) {
-        add(new EditorSkin.IconTextButton(icon, x + PAD, cursorY, WIDTH - PAD * 2, MENU_BUTTON_H,
+        add(new EditorSkin.IconTextButton(icon, x + PAD, cursorY, width - PAD * 2, MENU_BUTTON_H,
                 Component.translatable(key), pressed -> showBaseMenu(menu)));
         cursorY += MENU_BUTTON_H + 3;
         label(Component.translatable(hintKey));
@@ -375,7 +445,7 @@ public final class Inspector implements BlockPanel {
         cursorY += FIELD_H + GAP;
 
         caption("npc_assembler.editor.model_offset");
-        int third = (WIDTH - PAD * 4) / 3;
+        int third = (width - PAD * 4) / 3;
         EditBox ox = new EditorSkin.Field(font, x + PAD, cursorY, third, FIELD_H, Component.empty());
         ox.setValue(Integer.toString(info.modelOffsetX));
         ox.setResponder(text -> parseInt(text, newValue -> info.modelOffsetX = newValue));
@@ -392,7 +462,7 @@ public final class Inspector implements BlockPanel {
 
         category("npc_assembler.editor.category.voice");
         caption("npc_assembler.editor.typing_speed");
-        EditBox speed = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H, Component.empty());
+        EditBox speed = new EditorSkin.Field(font, x + PAD, cursorY, width - PAD * 2, FIELD_H, Component.empty());
         speed.setValue(Float.toString(info.typingSpeed));
         speed.setResponder(text -> {
             try {
@@ -407,7 +477,7 @@ public final class Inspector implements BlockPanel {
         caption("npc_assembler.editor.sound_pack");
         SoundPacks.SoundPack pack = SoundPacks.of(info);
         int playW = FIELD_H + 2;
-        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2 - playW - 4, FIELD_H + 2, pack.name(), value -> Minecraft.getInstance().setScreen(
+        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, width - PAD * 2 - playW - 4, FIELD_H + 2, pack.name(), value -> Minecraft.getInstance().setScreen(
                 new SoundPackScreen(screen, info, id -> {
                     screen.pushUndo();
                     if (id.equals(SoundPacks.CUSTOM) && info.customSound.isEmpty()) {
@@ -422,7 +492,7 @@ public final class Inspector implements BlockPanel {
                     info.soundPack = id;
                     screen.markEdited();
                 }))));
-        add(new EditorSkin.IconButton("right", x + WIDTH - PAD - playW, cursorY, playW,
+        add(new EditorSkin.IconButton("right", x + width - PAD - playW, cursorY, playW,
                 Component.translatable("npc_assembler.sound_pack_picker.preview"),
                 value -> previewTyping(SoundPacks.of(info), info.typingSpeed)));
         cursorY += FIELD_H + 2 + GAP;
@@ -432,7 +502,7 @@ public final class Inspector implements BlockPanel {
         caption("npc_assembler.editor.theme");
         Component themeName = Themes.all().stream().filter(entry -> entry.id().toString().equals(info.theme)).findFirst()
                 .map(Themes::name).orElse(Component.literal(info.theme));
-        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, themeName,
+        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, themeName,
                 value -> Minecraft.getInstance().setScreen(
                         new ThemeScreen(screen, info, id -> {
                             screen.pushUndo();
@@ -447,13 +517,13 @@ public final class Inspector implements BlockPanel {
         toggle("npc_assembler.editor.lock_camera", info.lockCamera, value -> info.lockCamera = value);
         toggle("npc_assembler.editor.allow_exit", info.allowExit, value -> info.allowExit = value);
         cursorY += GAP;
-        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.look"),
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.look"),
                 List.of(LookMode.values()), info.lookMode, mode -> Component.translatable(mode.translationKey()), newValue -> {
             info.lookMode = newValue;
             screen.markEdited();
         }));
         cursorY += FIELD_H + 2 + GAP;
-        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.name_display"),
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.name_display"),
                 List.of(NameDisplay.values()), info.nameDisplay, display -> Component.translatable(display.translationKey()), newValue -> {
             info.nameDisplay = newValue;
             screen.markEdited();
@@ -462,7 +532,7 @@ public final class Inspector implements BlockPanel {
 
         category("npc_assembler.editor.category.home");
         caption("npc_assembler.editor.home_position");
-        int homeW = (WIDTH - PAD * 4) / 3;
+        int homeW = (width - PAD * 4) / 3;
         int[] home = {info.homeX, info.homeY, info.homeZ};
         for (int i = 0; i < 3; i++) {
             int axis = i;
@@ -481,7 +551,7 @@ public final class Inspector implements BlockPanel {
         }
         cursorY += FIELD_H + GAP;
         Entity npcEntity = screen.npcEntity();
-        Button here = new EditorSkin.SkinnedButton("button", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.home_here"), text -> {
+        Button here = new EditorSkin.SkinnedButton("button", x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.home_here"), text -> {
             Entity entity = screen.npcEntity();
             if (entity == null) {
                 return;
@@ -529,7 +599,7 @@ public final class Inspector implements BlockPanel {
         info.hasMannequin = true;
         category("npc_assembler.editor.category.mannequin");
         text("npc_assembler.editor.mannequin_skin", info.mannequinSkin, 16, value -> info.mannequinSkin = value.trim());
-        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.mannequin_pose"),
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.mannequin_pose"),
                 List.of(MannequinPose.values()), info.mannequinPose, pose -> Component.translatable(pose.translationKey()), newValue -> {
             info.mannequinPose = newValue;
             screen.markEdited();
@@ -544,7 +614,7 @@ public final class Inspector implements BlockPanel {
         page = Mth.clamp(page, 0, dialog.pages.size() - 1);
         Component pageLabel = Component.translatable("npc_assembler.editor.page", page + 1, dialog.pages.size());
         labels.add(new Label(pageLabel, x + PAD, cursorY + 4, Theme.get().panelText));
-        int bx = x + WIDTH - PAD - 3 * 18 - 16;
+        int bx = x + width - PAD - 3 * 18 - 16;
         add(small(bx, "left", "npc_assembler.editor.page_previous", page > 0, () -> page--));
         add(small(bx + 18, "right", "npc_assembler.editor.page_next", page < dialog.pages.size() - 1, () -> page++));
         add(small(bx + 36, "plus", "npc_assembler.editor.page_add", dialog.pages.size() < Dialog.MAX_PAGES, () -> {
@@ -561,7 +631,7 @@ public final class Inspector implements BlockPanel {
         }));
         cursorY += 18;
 
-        MultiLineEditBox text = new RichTextArea(font, x + PAD, cursorY, WIDTH - PAD * 2 - 20, 62,
+        MultiLineEditBox text = new RichTextArea(font, x + PAD, cursorY, width - PAD * 2 - 20, 62,
                 Component.translatable("npc_assembler.editor.text_hint"), Component.empty(), TextEditorScreen.PALETTE);
         text.setCharacterLimit(Dialog.MAX_PAGE_LENGTH);
         text.setValue(dialog.pages.get(page));
@@ -571,12 +641,12 @@ public final class Inspector implements BlockPanel {
             screen.markEdited();
         });
         add(text);
-        add(pen(x + WIDTH - PAD - 16, text::getValue, Dialog.MAX_PAGE_LENGTH, newText -> dialog.pages.set(editedPage, newText)));
+        add(pen(x + width - PAD - 16, text::getValue, Dialog.MAX_PAGE_LENGTH, newText -> dialog.pages.set(editedPage, newText)));
         if (page < Dialog.MAX_PAGES) {
             // the page's coin, centred under its pen: the page's text can come from a Text value block
             int coinY = cursorY;
             cursorY += 20;
-            externalButton(Dialog.pageSetting(page), text, ExternalButton.HEIGHT, x + WIDTH - PAD - 16 + (16 - ExternalButton.WIDTH) / 2);
+            externalButton(Dialog.pageSetting(page), text, ExternalButton.HEIGHT, x + width - PAD - 16 + (16 - ExternalButton.WIDTH) / 2);
             cursorY = coinY;
         }
         cursorY += 62 + GAP + 10;
@@ -592,7 +662,7 @@ public final class Inspector implements BlockPanel {
             int index = i;
             // the answer's coin at the far right, after its pen and remove buttons
             int coinRoom = i < Dialog.MAX_ANSWERS ? ExternalButton.SPACE : 0;
-            int answerW = WIDTH - PAD * 2 - 40 - coinRoom;
+            int answerW = width - PAD * 2 - 40 - coinRoom;
             EditBox box = new EditorSkin.Field(font, x + PAD, cursorY, answerW, FIELD_H, Component.empty())
                     .withVariables(VariableCompleter.NAMES);
             if (i < Dialog.MAX_ANSWERS) {
@@ -605,8 +675,8 @@ public final class Inspector implements BlockPanel {
                 screen.markEdited();
             });
             add(box);
-            add(pen(x + WIDTH - PAD - 36 - coinRoom, box::getValue, ANSWER_LENGTH, newText -> answer.text = newText));
-            add(small(x + WIDTH - PAD - 16 - coinRoom, "close", "npc_assembler.editor.answer_remove", true, () -> {
+            add(pen(x + width - PAD - 36 - coinRoom, box::getValue, ANSWER_LENGTH, newText -> answer.text = newText));
+            add(small(x + width - PAD - 16 - coinRoom, "close", "npc_assembler.editor.answer_remove", true, () -> {
                 screen.pushUndo();
                 dialog.removeAnswerExternal(index);
                 dialog.answers.remove(index);
@@ -614,7 +684,7 @@ public final class Inspector implements BlockPanel {
             cursorY += FIELD_H + 2;
         }
         cursorY += 2;
-        Button addAnswer = new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.add_answer"), value -> {
+        Button addAnswer = new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.add_answer"), value -> {
             screen.pushUndo();
             dialog.answers.add(new Dialog.Answer(
                     Component.translatable("npc_assembler.editor.new_answer").getString(), ShortcutKey.NONE, new ArrayList<>()));
@@ -627,7 +697,7 @@ public final class Inspector implements BlockPanel {
 
     void buildCommand(Command command) {
         // the coin at the box's top right: a Text value block can give the commands (one per line)
-        MultiLineEditBox box = new EditorSkin.Area(screen.font(), x + PAD, cursorY, WIDTH - PAD * 2 - ExternalButton.SPACE, 70,
+        MultiLineEditBox box = new EditorSkin.Area(screen.font(), x + PAD, cursorY, width - PAD * 2 - ExternalButton.SPACE, 70,
                 Component.translatable("npc_assembler.editor.commands_hint"), Component.empty());
         externalButton(Command.COMMANDS_SETTING, box, FIELD_H);
         box.setCharacterLimit(4000);
@@ -638,7 +708,7 @@ public final class Inspector implements BlockPanel {
         });
         add(box);
         cursorY += 70 + GAP + 10; // room for the "12/4000" counter under the box
-        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.run_as"),
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.run_as"),
                 List.of(Command.RunAs.values()), command.runAs, value -> Component.translatable(value.translationKey()), newValue -> {
             command.runAs = newValue;
             screen.markEdited();
@@ -657,7 +727,7 @@ public final class Inspector implements BlockPanel {
             int index = i;
             if (i > 0) {
                 int lineY = cursorY - 3;
-                swatch = swatch.andThen(graphics -> graphics.fill(x + PAD, lineY, x + WIDTH - PAD, lineY + 1,
+                swatch = swatch.andThen(graphics -> graphics.fill(x + PAD, lineY, x + width - PAD, lineY + 1,
                         (Theme.get().panelText & 0xFFFFFF) | 0x40000000));
             }
             labels.add(new Label(Component.translatable("npc_assembler.editor.trade_number", i + 1), x + PAD, cursorY + 4,
@@ -665,7 +735,7 @@ public final class Inspector implements BlockPanel {
             // each item row and the uses get a coin at the far right (an item and its amount turn external together)
             boolean coins = i < Trade.MAX_TRADES;
             int coinRoom = coins ? ExternalButton.SPACE : 0;
-            add(small(x + WIDTH - PAD - 16, "close", "npc_assembler.editor.trade_remove", true, () -> {
+            add(small(x + width - PAD - 16, "close", "npc_assembler.editor.trade_remove", true, () -> {
                 screen.pushUndo();
                 block.removeTradeExternals(index);
                 block.trades.remove(index);
@@ -676,7 +746,7 @@ public final class Inspector implements BlockPanel {
             itemRow(font, trade, i, Trade.Slot.RESULT, "npc_assembler.editor.trade_result");
             labels.add(new Label(Component.translatable("npc_assembler.editor.trade_uses"), x + PAD, cursorY + 4,
                     theme.panelText));
-            EditBox uses = new EditorSkin.Field(font, x + WIDTH - PAD - TRADE_COUNT_W - coinRoom, cursorY, TRADE_COUNT_W, FIELD_H,
+            EditBox uses = new EditorSkin.Field(font, x + width - PAD - TRADE_COUNT_W - coinRoom, cursorY, TRADE_COUNT_W, FIELD_H,
                     Component.translatable("npc_assembler.editor.trade_uses"));
             uses.setMaxLength(3);
             uses.setValue(Integer.toString(trade.maxUses));
@@ -687,7 +757,7 @@ public final class Inspector implements BlockPanel {
             add(uses);
             cursorY += FIELD_H + GAP + 6;
         }
-        Button addTrade = new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.add_trade"), text -> {
+        Button addTrade = new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.add_trade"), text -> {
             screen.pushUndo();
             block.trades.add(Trade.Offer.createDefault());
             screen.markEdited();
@@ -708,7 +778,7 @@ public final class Inspector implements BlockPanel {
         int coinRoom = coin ? ExternalButton.SPACE : 0;
         int rowY = cursorY;
         int fieldX = x + PAD + 22;
-        int fieldW = WIDTH - PAD * 2 - 22 - 4 - TRADE_COUNT_W - coinRoom;
+        int fieldW = width - PAD * 2 - 22 - 4 - TRADE_COUNT_W - coinRoom;
         HolderLookup.Provider registries = screen.registries();
         ItemStack[] shown = {trade.stack(slot, registries)};
         EditorSkin.Field box = new EditorSkin.Field(font, fieldX, rowY, fieldW, FIELD_H, Component.translatable(hintKey));
@@ -734,7 +804,7 @@ public final class Inspector implements BlockPanel {
             screen.markEdited();
         });
         add(box);
-        EditBox amount = new EditorSkin.Field(font, x + WIDTH - PAD - TRADE_COUNT_W - coinRoom, rowY, TRADE_COUNT_W, FIELD_H,
+        EditBox amount = new EditorSkin.Field(font, x + width - PAD - TRADE_COUNT_W - coinRoom, rowY, TRADE_COUNT_W, FIELD_H,
                 Component.translatable("npc_assembler.editor.trade_count_field"));
         amount.setMaxLength(2);
         amount.setValue(Integer.toString(trade.count(slot)));
@@ -780,7 +850,7 @@ public final class Inspector implements BlockPanel {
         int iconW = 18;
         int fieldX = x + PAD + iconW + 4;
         int coinRoom = ExternalButton.SPACE; // a Text value block can give the particle id
-        EditBox id = new EditorSkin.Field(font, fieldX, cursorY, x + WIDTH - PAD * 2 - chooseW - coinRoom - fieldX, FIELD_H, Component.empty());
+        EditBox id = new EditorSkin.Field(font, fieldX, cursorY, x + width - PAD * 2 - chooseW - coinRoom - fieldX, FIELD_H, Component.empty());
         id.setMaxLength(200);
         id.setValue(block.particle);
         id.setCursorPosition(0);
@@ -798,7 +868,7 @@ public final class Inspector implements BlockPanel {
             EditorSkin.drawSlot(graphics, iconX, iconY);
             ParticlePickerScreen.drawParticle(graphics, block.particle, iconX + 1, iconY + 1, 16);
         });
-        Button choose = add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW - coinRoom, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openParticlePicker(picked -> {
+        Button choose = add(new EditorSkin.SkinnedButton("button", x + width - PAD - chooseW - coinRoom, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openParticlePicker(picked -> {
             screen.pushUndo();
             block.particle = picked.getNamespace().equals("minecraft") ? picked.getPath() : picked.toString();
             screen.markEdited();
@@ -866,7 +936,7 @@ public final class Inspector implements BlockPanel {
         Theme theme = Theme.get();
         caption("npc_assembler.editor.sound_id");
         int chooseW = 50;
-        EditBox id = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 3 - chooseW, FIELD_H, Component.empty());
+        EditBox id = new EditorSkin.Field(font, x + PAD, cursorY, width - PAD * 3 - chooseW, FIELD_H, Component.empty());
         id.setMaxLength(200);
         id.setValue(info.customSound);
         id.setCursorPosition(0);
@@ -882,13 +952,13 @@ public final class Inspector implements BlockPanel {
             screen.markEdited();
         });
         add(id);
-        add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openSoundPicker(picked -> {
+        add(new EditorSkin.SkinnedButton("button", x + width - PAD - chooseW, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openSoundPicker(picked -> {
             screen.pushUndo();
             info.customSound = picked.toString();
             screen.markEdited();
         })));
         cursorY += FIELD_H + GAP;
-        int half = (WIDTH - PAD * 3) / 2;
+        int half = (width - PAD * 3) / 2;
         labels.add(new Label(Component.translatable("npc_assembler.editor.sound_volume"), x + PAD, cursorY, theme.panelText));
         labels.add(new Label(Component.translatable("npc_assembler.editor.sound_pitch"), x + PAD * 2 + half, cursorY, theme.panelText));
         cursorY += 12;
@@ -925,7 +995,7 @@ public final class Inspector implements BlockPanel {
         caption("npc_assembler.editor.sound_id");
         int chooseW = 50;
         int coinRoom = ExternalButton.SPACE; // a Text value block can give the sound id
-        EditBox id = new EditorSkin.Field(font, x + PAD, cursorY, WIDTH - PAD * 3 - chooseW - coinRoom, FIELD_H, Component.empty());
+        EditBox id = new EditorSkin.Field(font, x + PAD, cursorY, width - PAD * 3 - chooseW - coinRoom, FIELD_H, Component.empty());
         id.setMaxLength(200);
         id.setValue(block.sound);
         id.setCursorPosition(0);
@@ -941,7 +1011,7 @@ public final class Inspector implements BlockPanel {
             screen.markEdited();
         });
         add(id);
-        Button choose = add(new EditorSkin.SkinnedButton("button", x + WIDTH - PAD - chooseW - coinRoom, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openSoundPicker(picked -> {
+        Button choose = add(new EditorSkin.SkinnedButton("button", x + width - PAD - chooseW - coinRoom, cursorY - 1, chooseW, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_choose"), value -> screen.openSoundPicker(picked -> {
             screen.pushUndo();
             block.sound = picked.getNamespace().equals("minecraft") ? picked.getPath() : picked.toString();
             screen.markEdited();
@@ -959,13 +1029,13 @@ public final class Inspector implements BlockPanel {
         numberField("npc_assembler.editor.sound_pitch", block.pitch, value -> block.pitch = Sound.clampPitch((float) value));
 
         caption("npc_assembler.editor.sound_heard_by");
-        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.empty(),
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.empty(),
                 List.of(Sound.Target.values()), block.target, text -> Component.translatable(text.translationKey()), newValue -> {
             block.target = newValue;
             screen.markEdited();
         }));
         cursorY += FIELD_H + 2 + GAP;
-        add(new EditorSkin.SkinnedButton("button", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_preview"),
+        add(new EditorSkin.SkinnedButton("button", x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.translatable("npc_assembler.editor.sound_preview"),
                 text -> SoundPickerScreen.preview(block.sound, block.volume, block.pitch)));
         cursorY += FIELD_H + 2 + GAP;
     }
@@ -1054,7 +1124,7 @@ public final class Inspector implements BlockPanel {
         label(Component.translatable("npc_assembler.editor.random_output_help"));
         Component countLabel = Component.translatable("npc_assembler.editor.random_output_count", block.branchCount(), RandomOutput.MAX_OUTPUTS);
         labels.add(new Label(countLabel, x + PAD, cursorY + 4, Theme.get().panelText));
-        int buttonX = x + WIDTH - PAD - 2 * 18 + 2;
+        int buttonX = x + width - PAD - 2 * 18 + 2;
         add(small(buttonX, "plus", "npc_assembler.editor.random_output_add", block.canAddOutput(), () -> {
             screen.pushUndo();
             block.addOutput();
@@ -1062,6 +1132,23 @@ public final class Inspector implements BlockPanel {
         add(small(buttonX + 18, "minus", "npc_assembler.editor.random_output_remove", block.canRemoveOutput(), () -> {
             screen.pushUndo();
             block.removeOutput();
+        }));
+        cursorY += 18 + GAP;
+    }
+
+    // If: how many "Else if" outputs (+ adds one above Else, - removes the last one).
+    void buildIf(IfCondition block) {
+        label(Component.translatable("npc_assembler.editor.if_help"));
+        Component countLabel = Component.translatable("npc_assembler.editor.if_count", block.conditionCount() - 1, IfCondition.MAX_CONDITIONS - 1);
+        labels.add(new Label(countLabel, x + PAD, cursorY + 4, Theme.get().panelText));
+        int buttonX = x + width - PAD - 2 * 18 + 2;
+        add(small(buttonX, "plus", "npc_assembler.editor.if_add", block.canAddCondition(), () -> {
+            screen.pushUndo();
+            block.addCondition();
+        }));
+        add(small(buttonX + 18, "minus", "npc_assembler.editor.if_remove", block.canRemoveCondition(), () -> {
+            screen.pushUndo();
+            block.removeCondition();
         }));
         cursorY += 18 + GAP;
     }
@@ -1088,7 +1175,7 @@ public final class Inspector implements BlockPanel {
 
     // Closes the editor until a block is clicked, then applies it as one undo step.
     private void choosePositionButton(PositionPicker.Mode mode, Consumer<BlockPos> setter) {
-        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2,
+        add(new EditorSkin.SkinnedButton("button_blue", x + PAD, cursorY, width - PAD * 2, FIELD_H + 2,
                 Component.translatable("npc_assembler.editor.walk_choose"), button ->
                 PositionPicker.start(screen, mode, clicked -> {
                     screen.pushUndo();
@@ -1139,7 +1226,7 @@ public final class Inspector implements BlockPanel {
             screen.markEdited();
         }
         caption("npc_assembler.editor.goto_target");
-        add(new EditorSkin.Choice<>(x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, Component.empty(), ids, initial, id ->
+        add(new EditorSkin.Choice<>(x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, Component.empty(), ids, initial, id ->
                 Component.literal(BlockPainter.findDialog(screen.program(), id).map(Dialog::displayName).orElse(id)), newValue -> {
             jump.target = newValue;
             screen.markEdited();
@@ -1162,7 +1249,7 @@ public final class Inspector implements BlockPanel {
 
     @Override
     public int contentWidth() {
-        return WIDTH - PAD * 2;
+        return width - PAD * 2;
     }
 
     @Override
@@ -1186,7 +1273,8 @@ public final class Inspector implements BlockPanel {
     }
 
     private void wrapped(Component text, int color) {
-        for (FormattedCharSequence line : screen.font().split(text, WIDTH - PAD * 2)) {
+        need(screen.font().width(text) + PAD * 2); // wraps only past the popup's widest
+        for (FormattedCharSequence line : screen.font().split(text, width - PAD * 2)) {
             int ly = cursorY;
             swatch = swatch.andThen(graphics -> graphics.drawString(screen.font(), line, x + PAD, ly, color, false));
             cursorY += 10;
@@ -1205,11 +1293,11 @@ public final class Inspector implements BlockPanel {
     @Override
     public EditBox displayTextField(String key, String value, int maxLength, Consumer<String> setter) {
         ExternalSetting<?> external = pendingExternal; // taken by field(): the coin goes at the far right, after the pen
-        EditBox box = field(key, value, maxLength, WIDTH - PAD * 2 - 20, newValue -> {
+        EditBox box = field(key, value, maxLength, width - PAD * 2 - 20, newValue -> {
             setter.accept(newValue);
             screen.markEdited();
         }).withVariables(VariableCompleter.NAMES);
-        int penX = x + WIDTH - PAD - 16 - (external != null ? ExternalButton.SPACE : 0);
+        int penX = x + width - PAD - 16 - (external != null ? ExternalButton.SPACE : 0);
         // the box's own y is its text's (inset inside the frame): the pen lines up with the frame
         AbstractWidget pen = add(new EditorSkin.IconButton("pen", penX, box.getY() - (FIELD_H - 8) / 2, 16,
                 Component.translatable("npc_assembler.editor.open_text_editor"), button -> openTextEditor(box.getValue(), maxLength, setter)));
@@ -1230,7 +1318,7 @@ public final class Inspector implements BlockPanel {
     }
 
     private EditorSkin.Field field(String key, String value, int maxLength, Consumer<String> responder) {
-        return field(key, value, maxLength, WIDTH - PAD * 2, responder);
+        return field(key, value, maxLength, width - PAD * 2, responder);
     }
 
     private EditorSkin.Field field(String key, String value, int maxLength, int width, Consumer<String> responder) {
@@ -1294,7 +1382,7 @@ public final class Inspector implements BlockPanel {
         int coinRoom = external != null ? ExternalButton.SPACE : 0;
         int rowY = cursorY;
         int fieldX = x + PAD + 22;
-        int fieldW = WIDTH - PAD * 2 - 22 - (withAmount ? 4 : 0) - countW - coinRoom;
+        int fieldW = width - PAD * 2 - 22 - (withAmount ? 4 : 0) - countW - coinRoom;
         HolderLookup.Provider registries = screen.registries();
         // a block value holds a block id (water and fire have no item), shown by its item or a stand-in
         Supplier<ItemStack> icon = blocksOnly ? () -> BlockIcons.icon(item.id) : () -> item.stack(registries);
@@ -1329,7 +1417,7 @@ public final class Inspector implements BlockPanel {
         add(box);
         EditBox amount = null;
         if (withAmount) {
-            amount = new EditorSkin.Field(font, x + WIDTH - PAD - countW - coinRoom, rowY, countW, FIELD_H,
+            amount = new EditorSkin.Field(font, x + width - PAD - countW - coinRoom, rowY, countW, FIELD_H,
                     Component.translatable("npc_assembler.editor.trade_count_field"));
             amount.setMaxLength(4);
             amount.setValue(Integer.toString(item.count));
@@ -1382,7 +1470,15 @@ public final class Inspector implements BlockPanel {
             caption(key);
         }
         ExternalSetting<?> external = takeExternal();
-        int[] slot = slot(external, WIDTH - PAD * 2);
+        if (row == null) {
+            // the longest option, with the button's text margins
+            int longest = 0;
+            for (T value : values) {
+                longest = Math.max(longest, screen.font().width(name.apply(value)));
+            }
+            need(longest + CHOICE_TEXT_MARGIN + PAD * 2 + (external != null ? ExternalButton.SPACE : 0));
+        }
+        int[] slot = slot(external, width - PAD * 2);
         EditorSkin.Choice<T> button = add(new EditorSkin.Choice<>(slot[0], cursorY, slot[1], FIELD_H + 2, Component.empty(),
                 values, text, name, newValue -> {
             setter.accept(newValue);
@@ -1397,7 +1493,7 @@ public final class Inspector implements BlockPanel {
 
     @Override
     public Button button(Component text, Runnable action) {
-        Button button = add(new EditorSkin.SkinnedButton("button", x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H + 2, text, pressed -> action.run()));
+        Button button = add(new EditorSkin.SkinnedButton("button", x + PAD, cursorY, width - PAD * 2, FIELD_H + 2, text, pressed -> action.run()));
         cursorY += FIELD_H + 2 + GAP;
         return button;
     }
@@ -1457,7 +1553,10 @@ public final class Inspector implements BlockPanel {
     @Override
     public void toggle(String key, boolean text, Consumer<Boolean> setter) {
         ExternalSetting<?> external = takeExternal();
-        int[] slot = slot(external, WIDTH - PAD * 2);
+        if (row == null) {
+            need(screen.font().width(Component.translatable(key)) + TOGGLE_ROOM + PAD * 2 + (external != null ? ExternalButton.SPACE : 0));
+        }
+        int[] slot = slot(external, width - PAD * 2);
         EditorSkin.Toggle toggle = add(new EditorSkin.Toggle(slot[0], cursorY, slot[1], Component.translatable(key), text, newValue -> {
             setter.accept(newValue);
             screen.markEdited();
@@ -1498,7 +1597,7 @@ public final class Inspector implements BlockPanel {
             rowCoin = external != null;
         }
         int gaps = GAP * (row.length - 1);
-        int room = WIDTH - PAD * 2 - (rowCoin ? ExternalButton.SPACE : 0) - gaps;
+        int room = this.width - PAD * 2 - (rowCoin ? ExternalButton.SPACE : 0) - gaps;
         int w;
         if (rowIndex == row.length - 1) {
             w = x + PAD + room + gaps - rowX; // the last one takes what is left
@@ -1550,7 +1649,7 @@ public final class Inspector implements BlockPanel {
     // The coin at the right of a setting's widget (rowHeight tall). While a value block fills the setting's
     // hole, the widget is locked: the value comes from the block in the hole.
     private void externalButton(ExternalSetting<?> setting, AbstractWidget widget, int rowHeight) {
-        externalButton(setting, widget, rowHeight, x + WIDTH - PAD - ExternalButton.WIDTH);
+        externalButton(setting, widget, rowHeight, x + width - PAD - ExternalButton.WIDTH);
     }
 
     // A coin alone at (coinX, coinY): toggles every setting on the setting's block line.
@@ -1596,7 +1695,7 @@ public final class Inspector implements BlockPanel {
         int ty = cursorY;
         boolean collapsed = COLLAPSED.contains(key);
         // the arrow and the whole title row fold the category's content away
-        add(new EditorSkin.FoldButton(x + PAD, ty - 1, WIDTH - PAD * 2, 10, text, EditorSkin.FoldArrow.of(collapsed), button -> {
+        add(new EditorSkin.FoldButton(x + PAD, ty - 1, width - PAD * 2, 10, text, EditorSkin.FoldArrow.of(collapsed), button -> {
             if (!COLLAPSED.remove(key)) {
                 COLLAPSED.add(key);
             }
@@ -1605,7 +1704,7 @@ public final class Inspector implements BlockPanel {
         int textX = x + PAD + EditorSkin.FoldButton.ARROW_SIZE + 3;
         labels.add(new Label(text, textX, ty, Theme.get().panelText));
         int lineX = textX + screen.font().width(text) + 4;
-        swatch = swatch.andThen(graphics -> graphics.fill(lineX, ty + 4, x + WIDTH - PAD, ty + 5, Theme.get().panelText));
+        swatch = swatch.andThen(graphics -> graphics.fill(lineX, ty + 4, x + width - PAD, ty + 5, Theme.get().panelText));
         cursorY += 14;
         if (collapsed) {
             // until the next category, add() ignores widgets and endCategory takes back the labels
@@ -1630,13 +1729,14 @@ public final class Inspector implements BlockPanel {
 
     @Override
     public void caption(String key) {
+        need(screen.font().width(Component.translatable(key)) + PAD * 2);
         labels.add(new Label(Component.translatable(key), x + PAD, cursorY, Theme.get().panelText));
         cursorY += 11;
     }
 
     private void text(String key, String text, int max, Consumer<String> setter) {
         caption(key);
-        EditBox box = new EditorSkin.Field(screen.font(), x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H, Component.translatable(key));
+        EditBox box = new EditorSkin.Field(screen.font(), x + PAD, cursorY, width - PAD * 2, FIELD_H, Component.translatable(key));
         box.setMaxLength(max);
         box.setValue(text);
         box.setResponder(newValue -> {
@@ -1649,7 +1749,7 @@ public final class Inspector implements BlockPanel {
 
     private void number(String key, int value, Consumer<Integer> setter) {
         caption(key);
-        EditBox box = new EditorSkin.Field(screen.font(), x + PAD, cursorY, WIDTH - PAD * 2, FIELD_H, Component.translatable(key));
+        EditBox box = new EditorSkin.Field(screen.font(), x + PAD, cursorY, width - PAD * 2, FIELD_H, Component.translatable(key));
         box.setMaxLength(6);
         box.setValue(Integer.toString(value));
         box.setResponder(text -> parseInt(text, setter));

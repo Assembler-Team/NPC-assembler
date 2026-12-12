@@ -1,6 +1,8 @@
 package net.to0pa.npc_assembler.client.impl.editor;
 
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.to0pa.npc_assembler.NpcAssembler;
 import net.to0pa.npc_assembler.api.NpcProgram;
 import net.to0pa.npc_assembler.client.api.BlockEditor;
 import net.to0pa.npc_assembler.client.api.BlockEditors;
@@ -10,6 +12,14 @@ import net.to0pa.npc_assembler.impl.block.BlockValue;
 import net.to0pa.npc_assembler.impl.block.ItemValue;
 import net.to0pa.npc_assembler.impl.block.NumberValue;
 import net.to0pa.npc_assembler.impl.block.BooleanValue;
+import net.to0pa.npc_assembler.impl.block.CalculationValue;
+import net.to0pa.npc_assembler.impl.block.CompareValue;
+import net.to0pa.npc_assembler.impl.block.CompareSlotValue;
+import net.to0pa.npc_assembler.impl.block.CompareTextValue;
+import net.to0pa.npc_assembler.impl.block.DataCondition;
+import net.to0pa.npc_assembler.impl.block.DataValue;
+import net.to0pa.npc_assembler.impl.block.EditData;
+import net.to0pa.npc_assembler.impl.block.NotValue;
 import net.to0pa.npc_assembler.impl.block.TextValue;
 import net.to0pa.npc_assembler.impl.block.TimeUnitValue;
 import net.to0pa.npc_assembler.impl.block.Wait;
@@ -26,6 +36,9 @@ final class ValueEditors {
 
     // longest text shown on a Text value block (it grows with its text)
     private static final int TEXT_SHOWN = 18;
+    // Logic's check and cross (To0pa's icons)
+    private static final BlockEditor.ValueIcon TRUE_ICON = new BlockEditor.ValueIcon(NpcAssembler.id("textures/gui/editor/value_true.png"), 8, 7);
+    private static final BlockEditor.ValueIcon FALSE_ICON = new BlockEditor.ValueIcon(NpcAssembler.id("textures/gui/editor/value_false.png"), 8, 7);
 
     static void register() {
         BlockEditors.register(BlockKinds.BLOCK_VALUE, new BlockEditor<BlockValue>() {
@@ -74,6 +87,75 @@ final class ValueEditors {
                 panel.numberField("npc_assembler.editor.value", block.number, value -> block.number = NumberValue.clamp(value));
             }
         });
+        BlockEditors.register(BlockKinds.CALCULATION_VALUE, new BlockEditor<CalculationValue>() {
+            @Override
+            public String summary(CalculationValue block, NpcProgram program) {
+                return block.operator.symbol; // drawn between the holes
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, CalculationValue block) {
+                panel.choice("npc_assembler.editor.operator", List.of(CalculationValue.Operator.values()), block.operator,
+                        value -> Component.translatable(value.translationKey()), value -> block.operator = value);
+            }
+        });
+        BlockEditors.register(BlockKinds.COMPARE_VALUE, new BlockEditor<CompareValue>() {
+            @Override
+            public String summary(CompareValue block, NpcProgram program) {
+                return block.comparison.symbol; // drawn between the holes
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, CompareValue block) {
+                panel.choice("npc_assembler.editor.comparison", List.of(CompareValue.Comparison.values()), block.comparison,
+                        value -> Component.translatable(value.translationKey()), value -> block.comparison = value);
+            }
+        });
+        BlockEditors.register(BlockKinds.COMPARE_TEXT_VALUE, new BlockEditor<CompareTextValue>() {
+            @Override
+            public String summary(CompareTextValue block, NpcProgram program) {
+                return block.comparison.symbol;
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, CompareTextValue block) {
+                panel.choice("npc_assembler.editor.comparison", List.of(CompareTextValue.Comparison.values()), block.comparison,
+                        value -> Component.translatable(value.translationKey()), value -> block.comparison = value);
+            }
+        });
+        BlockEditors.register(BlockKinds.COMPARE_BLOCK_VALUE, new BlockEditor<CompareSlotValue>() {
+            @Override
+            public String summary(CompareSlotValue block, NpcProgram program) {
+                return "=";
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, CompareSlotValue block) {
+                panel.label(Component.translatable("npc_assembler.editor.compare_block_help"));
+            }
+        });
+        BlockEditors.register(BlockKinds.COMPARE_ITEM_VALUE, new BlockEditor<CompareSlotValue>() {
+            @Override
+            public String summary(CompareSlotValue block, NpcProgram program) {
+                return "=";
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, CompareSlotValue block) {
+                panel.toggle("npc_assembler.editor.compare_item_data", block.checkData, value -> block.checkData = value);
+            }
+        });
+        BlockEditors.register(BlockKinds.NOT_VALUE, new BlockEditor<NotValue>() {
+            @Override
+            public String summary(NotValue block, NpcProgram program) {
+                return "";
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, NotValue block) {
+                panel.label(Component.translatable("npc_assembler.editor.not_help"));
+            }
+        });
         BlockEditors.register(BlockKinds.TIME_UNIT_VALUE, new BlockEditor<TimeUnitValue>() {
             @Override
             public String summary(TimeUnitValue block, NpcProgram program) {
@@ -86,10 +168,74 @@ final class ValueEditors {
                         value -> Component.translatable(value.translationKey()), value -> block.unit = value);
             }
         });
+        // "Entity data": Check entity data as a value. Skin: block_data_value(_logic/_text).png, To0pa's pink block whose left strip
+        // has the colour of the value type it returns (Number red, Logic blue and pointy, Text green).
+        BlockEditors.register(BlockKinds.DATA_VALUE, new BlockEditor<DataValue>() {
+            private final ResourceLocation logicTexture = NpcAssembler.id("textures/gui/editor/block_data_value_logic.png");
+            private final ResourceLocation textTexture = NpcAssembler.id("textures/gui/editor/block_data_value_text.png");
+
+            @Override
+            public ResourceLocation blockTexture(DataValue block) {
+                return switch (block.returns) {
+                    case NUMBER -> BlockEditors.texture(block.kind());
+                    case LOGIC -> logicTexture;
+                    case TEXT -> textTexture;
+                };
+            }
+
+            @Override
+            public String summary(DataValue block, NpcProgram program) {
+                String text = block.path;
+                if (block.returns == DataValue.Returns.LOGIC) {
+                    text += " " + Component.translatable(block.check.translationKey()).getString();
+                    if (block.check.needsValue()) {
+                        text += " " + block.value;
+                    }
+                }
+                return text.length() > TEXT_SHOWN ? text.substring(0, TEXT_SHOWN - 1) + "\u2026" : text;
+            }
+
+            @Override
+            public boolean warning(DataValue block, NpcProgram program) {
+                return !block.isValid();
+            }
+
+            @Override
+            public void buildPanel(BlockPanel panel, DataValue block) {
+                // changing what it returns pops it out of a hole that takes another type (EditorScreen.markEdited)
+                panel.choice("npc_assembler.editor.data_value_returns", List.of(DataValue.Returns.values()), block.returns,
+                        value -> Component.translatable(value.translationKey()), value -> {
+                            block.returns = value;
+                            panel.rebuild();
+                        });
+                panel.choice("npc_assembler.editor.data_condition_target", List.of(DataCondition.Target.values()), block.target,
+                        value -> Component.translatable(value.translationKey()), value -> block.target = value);
+                panel.textField("npc_assembler.editor.edit_data_path", block.path, EditData.MAX_PATH_LENGTH, value -> block.path = value);
+                if (block.returns == DataValue.Returns.LOGIC) {
+                    panel.choice("npc_assembler.editor.data_condition_check", List.of(DataCondition.Check.values()), block.check,
+                            value -> Component.translatable(value.translationKey()), value -> {
+                                block.check = value;
+                                panel.rebuild();
+                            });
+                    if (block.check.needsValue()) {
+                        panel.textField("npc_assembler.editor.edit_data_value", block.value, EditData.MAX_LENGTH, value -> block.value = value);
+                    }
+                }
+                if (!block.isValid()) {
+                    panel.warning(Component.translatable(block.returns == DataValue.Returns.LOGIC
+                            ? "npc_assembler.editor.data_condition_invalid" : "npc_assembler.editor.data_value_invalid_path"));
+                }
+            }
+        });
         BlockEditors.register(BlockKinds.BOOLEAN_VALUE, new BlockEditor<BooleanValue>() {
             @Override
             public String summary(BooleanValue block, NpcProgram program) {
                 return Component.translatable(block.value ? "npc_assembler.editor.value_true" : "npc_assembler.editor.value_false").getString();
+            }
+
+            @Override
+            public ValueIcon valueIcon(BooleanValue block) {
+                return block.value ? TRUE_ICON : FALSE_ICON;
             }
 
             @Override

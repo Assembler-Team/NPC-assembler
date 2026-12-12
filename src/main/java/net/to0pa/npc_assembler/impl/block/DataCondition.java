@@ -117,14 +117,7 @@ public final class DataCondition extends Program {
     }
 
     public boolean isValid() {
-        if (EditData.parsePath(path).isEmpty()) {
-            return false;
-        }
-        if (!check.needsValue()) {
-            return true;
-        }
-        Optional<Tag> expected = EditData.parseValue(value);
-        return expected.isPresent() && (check == Check.MATCHES || expected.get() instanceof NumericTag);
+        return isValid(path, true, check, value);
     }
 
     @Override
@@ -134,33 +127,46 @@ public final class DataCondition extends Program {
     }
 
     private boolean test(Entity entity, BlockContext context) {
+        return test(entity, context, path, check, value);
+    }
+
+    // The tags at path in the entity's data (path filled with ${player}/${self}), null when the path is invalid
+    // or nothing is there. Also used by the Check entity data value block (DataValue).
+    static List<Tag> find(Entity entity, BlockContext context, String path) {
         Optional<NbtPathArgument.NbtPath> parsedPath = EditData.parsePath(context.fill(path));
         if (parsedPath.isEmpty()) {
-            return false;
+            return null;
         }
         CompoundTag root = entity.saveWithoutId(new CompoundTag());
-        List<Tag> found;
         try {
-            found = parsedPath.get().get(root);
+            List<Tag> found = parsedPath.get().get(root);
+            return found.isEmpty() ? null : found;
         } catch (CommandSyntaxException e) {
-            return false; // nothing at the path
+            return null; // nothing at the path
+        }
+    }
+
+    static boolean test(Entity entity, BlockContext context, String path, Check check, String value) {
+        List<Tag> found = find(entity, context, path);
+        if (found == null) {
+            return false;
         }
         if (check == Check.EXISTS) {
-            return !found.isEmpty();
+            return true;
         }
         Optional<Tag> expected = EditData.parseValue(context.fill(value));
         if (expected.isEmpty()) {
             return false;
         }
         for (Tag tag : found) {
-            if (matches(expected.get(), tag)) {
+            if (matches(check, expected.get(), tag)) {
                 return true;
             }
         }
         return false;
     }
 
-    private boolean matches(Tag expected, Tag actual) {
+    private static boolean matches(Check check, Tag expected, Tag actual) {
         if (check == Check.MATCHES) {
             return NbtUtils.compareNbt(expected, actual, true);
         }
@@ -171,6 +177,18 @@ public final class DataCondition extends Program {
             return number.getAsDouble() > wanted.getAsDouble();
         }
         return number.getAsDouble() < wanted.getAsDouble();
+    }
+
+    // Like isValid(), for the given settings (shared with DataValue).
+    static boolean isValid(String path, boolean checks, Check check, String value) {
+        if (EditData.parsePath(path).isEmpty()) {
+            return false;
+        }
+        if (!checks || !check.needsValue()) {
+            return true;
+        }
+        Optional<Tag> expected = EditData.parseValue(value);
+        return expected.isPresent() && (check == Check.MATCHES || expected.get() instanceof NumericTag);
     }
 
     @Override

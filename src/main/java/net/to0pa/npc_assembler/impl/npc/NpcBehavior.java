@@ -9,6 +9,8 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.animal.horse.AbstractHorse;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
@@ -51,6 +53,7 @@ public final class NpcBehavior {
     private NpcBehavior() {}
 
     public static void apply(Entity entity, NpcInfo info) {
+        release(entity);
         if (entity instanceof Mob mob) {
             mob.setNoAi(info.disableAi);
             mob.setPersistenceRequired(); // never despawn
@@ -70,6 +73,35 @@ public final class NpcBehavior {
             faceFront(living);
         }
         syncLook(entity, info.lookMode);
+    }
+
+    /**
+     * NPCs never ride, carry riders or have an owner: a tamed pet would sit, follow or teleport to its owner
+     * (a parrot even hops onto their shoulder), and a ridden NPC would be steered or carried away by someone else.
+     * Riding is also refused up front in EntityMixin; this catches entities that were tamed or mounted before
+     * they became NPCs, or by other mods / commands.
+     */
+    private static void release(Entity npc) {
+        if (npc.isPassenger()) {
+            npc.stopRiding();
+        }
+        if (npc.isVehicle()) {
+            npc.ejectPassengers();
+        }
+        if (npc instanceof TamableAnimal pet && (pet.isTame() || pet.getOwnerUUID() != null)) {
+            pet.setOrderedToSit(false);
+            pet.setInSittingPose(false);
+            //? if >=1.21 {
+            pet.setTame(false, false);
+            //?} else {
+            /*pet.setTame(false);
+             *///?}
+            pet.setOwnerUUID(null);
+        }
+        if (npc instanceof AbstractHorse horse && (horse.isTamed() || horse.getOwnerUUID() != null)) {
+            horse.setTamed(false);
+            horse.setOwnerUUID(null);
+        }
     }
 
     // The name above the entity is its vanilla custom name: hidden-but-set shows it on crosshair hover.
@@ -228,6 +260,7 @@ public final class NpcBehavior {
     }
 
     public static void tick(LivingEntity npc, NpcInfo info) {
+        release(npc);
         if (NpcWalks.isWalking(npc)) {
             return; // faces where it walks
         }

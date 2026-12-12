@@ -31,25 +31,33 @@ public final class BlockKinds {
     public static final BlockKind EDIT_EQUIPMENT = builtin("edit_equipment", EditEquipment::read, EditEquipment::createDefault, BlockCategories.BASIC);
     public static final BlockKind EDIT_DATA = builtin("edit_data", EditData::read, EditData::createDefault, BlockCategories.DATA);
     public static final BlockKind DATA_CONDITION = builtin("data_condition", DataCondition::read, DataCondition::createDefault, BlockCategories.DATA);
+    public static final BlockKind DATA_VALUE = builtin("data_value", DataValue::read, DataValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind IF_CONDITION = builtin("if_condition", IfCondition::read, IfCondition::createDefault, BlockCategories.DATA);
+    public static final BlockKind BOOLEAN_VALUE = builtin("boolean_value", BooleanValue::read, BooleanValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind NOT_VALUE = builtin("not_value", NotValue::read, NotValue::createDefault, BlockCategories.DATA);
     public static final BlockKind RANDOM_OUTPUT = builtin("random_output", RandomOutput::read, RandomOutput::createDefault, BlockCategories.ADVANCED);
     public static final BlockKind WORLD_INTERACTION = builtin("world_interaction", WorldInteraction::read, WorldInteraction::createDefault, BlockCategories.WORLD);
     public static final BlockKind PLACE_BLOCK = builtin("place_block", PlaceBlock::read, PlaceBlock::createDefault, BlockCategories.WORLD);
     public static final BlockKind DESTROY_BLOCK = builtin("destroy_block", DestroyBlock::read, DestroyBlock::createDefault, BlockCategories.WORLD);
-    public static final BlockKind NUMBER_VALUE = builtin("number_value", NumberValue::read, NumberValue::createDefault, BlockCategories.VALUES);
-    public static final BlockKind TIME_UNIT_VALUE = builtin("time_unit_value", TimeUnitValue::read, TimeUnitValue::createDefault, BlockCategories.VALUES);
-    public static final BlockKind BOOLEAN_VALUE = builtin("boolean_value", BooleanValue::read, BooleanValue::createDefault, BlockCategories.VALUES);
-    public static final BlockKind TEXT_VALUE = builtin("text_value", TextValue::read, TextValue::createDefault, BlockCategories.VALUES);
-    public static final BlockKind BLOCK_VALUE = builtin("block_value", BlockValue::read, BlockValue::createDefault, BlockCategories.VALUES);
-    public static final BlockKind ITEM_VALUE = builtin("item_value", ItemValue::read, ItemValue::createDefault, BlockCategories.VALUES);
+    public static final BlockKind NUMBER_VALUE = builtin("number_value", NumberValue::read, NumberValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind CALCULATION_VALUE = builtin("calculation_value", CalculationValue::read, CalculationValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind COMPARE_VALUE = builtin("compare_value", CompareValue::read, CompareValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind TIME_UNIT_VALUE = builtin("time_unit_value", TimeUnitValue::read, TimeUnitValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind TEXT_VALUE = builtin("text_value", TextValue::read, TextValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind COMPARE_TEXT_VALUE = builtin("compare_text_value", CompareTextValue::read, CompareTextValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind BLOCK_VALUE = builtin("block_value", BlockValue::read, BlockValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind COMPARE_BLOCK_VALUE = builtin("compare_block_value", CompareSlotValue::readBlocks, CompareSlotValue::createBlocks, BlockCategories.DATA);
+    public static final BlockKind ITEM_VALUE = builtin("item_value", ItemValue::read, ItemValue::createDefault, BlockCategories.DATA);
+    public static final BlockKind COMPARE_ITEM_VALUE = builtin("compare_item_value", CompareSlotValue::readItems, CompareSlotValue::createItems, BlockCategories.DATA);
 
     static {
         // what a setting turned external starts with in its hole: a value block holding the setting's value
-        ValueType.NUMBER.setValueBlock(value -> new NumberValue(null, value));
-        Wait.UNIT_VALUE.setValueBlock(value -> new TimeUnitValue(null, value));
-        ValueType.BOOLEAN.setValueBlock(value -> new BooleanValue(null, value));
-        ValueType.TEXT.setValueBlock(value -> new TextValue(null, value));
-        BlockValue.TYPE.setValueBlock(value -> new BlockValue(null, value.copy()));
-        ItemValue.TYPE.setValueBlock(value -> new ItemValue(null, value.copy()));
+        ValueType.NUMBER.setValueBlock(NUMBER_VALUE, value -> new NumberValue(null, value));
+        Wait.UNIT_VALUE.setValueBlock(TIME_UNIT_VALUE, value -> new TimeUnitValue(null, value));
+        ValueType.BOOLEAN.setValueBlock(BOOLEAN_VALUE, value -> new BooleanValue(null, value));
+        ValueType.TEXT.setValueBlock(TEXT_VALUE, value -> new TextValue(null, value));
+        BlockValue.TYPE.setValueBlock(BLOCK_VALUE, value -> new BlockValue(null, value.copy()));
+        ItemValue.TYPE.setValueBlock(ITEM_VALUE, value -> new ItemValue(null, value.copy()));
     }
 
     private BlockKinds() {}

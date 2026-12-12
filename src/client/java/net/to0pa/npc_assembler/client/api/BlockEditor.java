@@ -5,6 +5,7 @@ import net.to0pa.npc_assembler.api.BlockKind;
 import net.to0pa.npc_assembler.api.NpcProgram;
 import net.to0pa.npc_assembler.api.Program;
 import net.to0pa.npc_assembler.impl.theme.Theme;
+import org.jspecify.annotations.Nullable;
 
 /**
  * How a block type looks and is edited in the editor. Register one with {@link BlockEditors#register}.
@@ -16,6 +17,14 @@ public interface BlockEditor<B extends Program> {
      */
     default ResourceLocation texture(BlockKind kind) {
         return BlockEditors.defaultTexture(kind);
+    }
+
+    /**
+     * The skin of this one block, for a value block whose look depends on its settings (e.g. Check entity data's
+     * colour follows the value type it returns). {@link #texture(BlockKind)} by default.
+     */
+    default ResourceLocation blockTexture(B block) {
+        return BlockEditors.texture(block.kind());
     }
 
     /**
@@ -44,6 +53,20 @@ public interface BlockEditor<B extends Program> {
     }
 
     default void buildPanel(BlockPanel panel, B block) {}
+
+    /**
+     * For a value block: a picture drawn on the block in place of its summary (e.g. Logic's check and cross),
+     * or null to show the summary text.
+     */
+    default @Nullable ValueIcon valueIcon(B block) {
+        return null;
+    }
+
+    /**
+     * A picture shown on a value block: {@code texture} is {@code width} x {@code height} pixels.
+     */
+    record ValueIcon(ResourceLocation texture, int width, int height) {
+    }
 
     /**
      * Called when a new block is taken from the palette, before it is placed (e.g. to fill in the player's position).
